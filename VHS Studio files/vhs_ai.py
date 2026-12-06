@@ -30,8 +30,8 @@ from PIL import Image, ImageDraw
 from render_vhs import FFMPEG, ROOT, backdrop, render, write_text
 
 
-def ffmpeg(*args):
-    subprocess.run([str(FFMPEG), "-v", "error", "-y", *map(str, args)], check=True)
+def ffmpeg(*args, timeout=300):
+    subprocess.run([str(FFMPEG), "-v", "error", "-y", *map(str, args)], check=True, timeout=timeout)
 
 
 def schema(fields):
@@ -1147,20 +1147,26 @@ def playback_speed(request):
     return min(1.15, max(0.85, speed))
 
 
+MAX_AUDIO_FILE_BYTES = 250 * 1024 * 1024
+
+
 def probe_audio(request):
     audio = request.get("audio")
-    if not audio or not Path(audio).is_file():
+    audio_path = Path(audio) if audio else None
+    if not audio_path or not audio_path.is_file():
         raise ValueError("Không tìm thấy tệp nhạc.")
+    if audio_path.stat().st_size > MAX_AUDIO_FILE_BYTES:
+        raise ValueError("Tệp nhạc vượt quá giới hạn 250 MB.")
     ffprobe = FFMPEG.with_name("ffprobe.exe")
     executable = str(ffprobe if ffprobe.is_file() else (shutil.which("ffprobe") or "ffprobe"))
     result = subprocess.run(
         [executable, "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(audio)],
+         "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
         capture_output=True, text=True, timeout=20, check=True,
     )
     duration = float(result.stdout.strip())
-    if duration <= 0:
-        raise ValueError("Không đọc được thời lượng tệp nhạc.")
+    if duration <= 0 or duration > 86400:
+        raise ValueError("Thời lượng tệp nhạc không hợp lệ.")
     return {"duration": round(duration, 3)}
 
 
@@ -1569,9 +1575,14 @@ def recognize_caption_rows(request, mode, folder):
         if result.returncode or not video.is_file():
             raise ValueError("Chưa tải được hình của video để đọc chữ. Bạn có thể thử nhận dạng từ nhạc.")
         media = folder / "input.mp4"
-        ffmpeg("-ss", request["start"], "-i", video, "-t", clip_duration,
-               "-an", "-vf", "fps=2,scale=-2:360", "-pix_fmt", "yuv420p",
-               "-c:v", "h264_mf", "-b:v", "500k", media)
+        try:
+            ffmpeg("-ss", request["start"], "-i", video, "-t", clip_duration,
+                   "-an", "-vf", "fps=2,scale=-2:360", "-pix_fmt", "yuv420p",
+                   "-c:v", "h264_mf", "-b:v", "500k", media)
+        except subprocess.CalledProcessError:
+            ffmpeg("-ss", request["start"], "-i", video, "-t", clip_duration,
+                   "-an", "-vf", "fps=2,scale=-2:360", "-pix_fmt", "yuv420p",
+                   "-c:v", "libx264", "-preset", "veryfast", "-b:v", "500k", media)
         mime = "video/mp4"
         instruction = "Đọc chữ phụ đề lời bài hát được chèn trong hình. Bỏ qua tiêu đề, logo và chữ trang trí."
     if media.stat().st_size > 14_000_000:

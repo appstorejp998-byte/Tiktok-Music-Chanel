@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { fileURLToPath, pathToFileURL } = require('node:url');
+const { soundCloudRecording, discoverItunes, discoverSpotify, discoverSoundCloud, discoverBillboard } = require('./lib/discovery.cjs');
+const { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, AUDIO_EXT_RE, IMAGE_EXT_RE, registerAllowedFile, validateRegularFile, validateBackgroundInput, normalizeResolvedRecording } = require('./lib/security.cjs');
 
 // Keep the pre-rename profile while respecting an explicit profile override.
 const appData = app.getPath('appData');
@@ -441,90 +443,6 @@ handle('pick-clip-cache', async () => {
   return target;
 });
 
-async function discoverItunes() {
-  const charts = [
-    { id: 'itunes-us', name: 'iTunes', market: 'US', period: 'Hiện tại', url: 'https://itunes.apple.com/us/rss/topsongs/limit=50/json', sourceUrl: 'https://www.apple.com/itunes/charts/songs/' },
-    { id: 'itunes-vn', name: 'iTunes', market: 'VN', period: 'Hiện tại', url: 'https://itunes.apple.com/vn/rss/topsongs/limit=50/json', sourceUrl: 'https://www.apple.com/itunes/charts/songs/' }
-  ];
-  const markets = await Promise.all(charts.map(async chart => {
-    try {
-      const { feed } = await (await fetchDiscovery(chart.url)).json();
-      const tracks = new Map();
-      for (const entry of feed?.entry ?? []) {
-        const title = entry['im:name']?.label?.trim();
-        const artist = entry['im:artist']?.label?.trim();
-        const catalogId = Number(entry.id?.attributes?.['im:id']);
-        if (!title || !artist || !Number.isSafeInteger(catalogId) || catalogId <= 0) continue;
-        const key = JSON.stringify([title.toLowerCase(), artist.toLowerCase()]);
-        if (!tracks.has(key)) tracks.set(key, { title, artist, catalogId, cover: entry['im:image']?.at(-1)?.label,
-          chart: { source: chart.name + ' Top Songs', market: chart.market, period: chart.period, rank: tracks.size + 1, updatedAt: new Date().toISOString(), sourceUrl: chart.sourceUrl } });
-      }
-      return [...tracks.values()];
-    } catch { return []; }
-  }));
-  return markets.flat();
-}
-
-async function fetchDiscovery(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(7000) });
-  if (!response.ok) throw new Error('Không tải được danh sách bài hát.');
-  return response;
-}
-
-async function discoverSpotify() {
-  const playlist = '37i9dQZEVXbLdGSmz6xilI';
-  const sourceUrl = 'https://open.spotify.com/playlist/' + playlist;
-  const html = await (await fetchDiscovery('https://open.spotify.com/embed/playlist/' + playlist)).text();
-  const pageData = JSON.parse(html.match(/<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)<\/script>/s)?.[1] || '{}');
-  const entity = pageData.props?.pageProps?.state?.data?.entity;
-  return (entity?.trackList ?? []).flatMap((track, index) => {
-    const id = track.uri?.match(/^spotify:track:([a-zA-Z0-9]{22})$/)?.[1];
-    if (!id || !track.title || !track.subtitle) return [];
-    const duration = Number.isFinite(track.duration) && track.duration >= 1000 && track.duration <= 86400000
-      ? track.duration / 1000 : undefined;
-    return [{ title: track.title, artist: track.subtitle, duration, lookupUrl: 'https://open.spotify.com/track/' + id,
-      chart: { source: 'Spotify Top 50 - Vietnam', market: 'VN', period: 'Danh sách Spotify cập nhật hằng ngày',
-        rank: index + 1, updatedAt: new Date().toISOString(), sourceUrl } }];
-  });
-}
-
-async function discoverSoundCloud() {
-  const sourceUrl = 'https://soundcloud.com/soundcloud/sets/creator-radio';
-  const html = await (await fetchDiscovery(sourceUrl)).text();
-  const hydration = JSON.parse(html.match(/window\.__sc_hydration\s*=\s*(\[.*?\]);/s)?.[1] || '[]');
-  const playlist = hydration.find(item => item.hydratable === 'playlist')?.data;
-  return (playlist?.tracks ?? []).flatMap(track => {
-    const url = soundCloudRecording(track.permalink_url);
-    if (!url || !track.title || !track.user?.username || !track.streamable || track.policy !== 'ALLOW' ||
-        !Number.isFinite(track.duration) || track.duration < 1000 || track.duration > 86400000) return [];
-    return [{ title: track.title.slice(0, 300), artist: track.user.username.slice(0, 300),
-      duration: track.duration / 1000, source: 'soundcloud', audioSource: 'soundcloud', url,
-      chart: { source: 'SoundCloud Creator Radio', period: 'Playlist tuyển chọn',
-        updatedAt: new Date().toISOString(), sourceUrl } }];
-  });
-}
-
-async function discoverBillboard() {
-  const sourceUrl = 'https://www.billboard.com/charts/hot-100/';
-  const html = await (await fetchDiscovery(sourceUrl)).text();
-  const period = html.match(/Week of ([^<\r\n]+)/)?.[1]?.trim();
-  if (!period) return [];
-  const decode = value => value.replace(/<[^>]+>/g, '').replace(/&(?:#(\d+)|(amp|quot|apos|lt|gt|nbsp));/g,
-    (match, decimal, name) => decimal ? String.fromCodePoint(Math.min(Number(decimal), 0x10ffff)) :
-      { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' }[name]).trim();
-  const rows = html.split(/<div class="o-chart-results-list-row-container\b/).slice(1);
-  return rows.flatMap((row, index) => {
-    const fields = row.match(/<h3 id="title-of-a-story"[^>]*>(.*?)<\/h3>\s*<span[^>]*>(.*?)<\/span>/s);
-    if (!fields) return [];
-    const [, rawTitle, rawArtist] = fields;
-    const title = decode(rawTitle);
-    const artist = decode(rawArtist);
-    if (!title || !artist) return [];
-    return [{ title, artist, chart: { source: 'Billboard Hot 100', market: 'US',
-      period: 'Tuần ' + period, rank: index + 1, updatedAt: new Date().toISOString(), sourceUrl } }];
-  });
-}
-
 handle('discover', async source => {
   const load = { itunes: discoverItunes, spotify: discoverSpotify, soundcloud: discoverSoundCloud, billboard: discoverBillboard };
   if (!Object.hasOwn(load, source)) throw new Error('Nguồn khám phá không hợp lệ.');
@@ -532,18 +450,6 @@ handle('discover', async source => {
 });
 const musicSources = ['soundcloud', 'spotify', 'youtube'];
 const validYoutubeId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id);
-function soundCloudRecording(url) {
-  if (typeof url !== 'string' || url.length > 2048) return '';
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'https:' && ['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(parsed.host) &&
-        !parsed.username && !parsed.password && /^\/[\w-]+\/[\w-]+\/?$/.test(parsed.pathname)) {
-      return 'https://soundcloud.com' + parsed.pathname.replace(/\/$/, '');
-    }
-  } catch {}
-  return '';
-}
-
 const spotifyTrackUrl = /^https:\/\/open\.spotify\.com\/track\/[a-zA-Z0-9]{22}$/;
 const validTrackMetadata = track => [track?.title, track?.artist].every(
   value => typeof value === 'string' && value.trim().length > 0 && value.length <= 300
@@ -570,17 +476,6 @@ async function searchMusic(query) {
     spotifyUnmatched
   };
 }
-function normalizeResolvedRecording(resolved, folder) {
-  const raw = resolved?.path;
-  const source = typeof raw === 'string' ? path.resolve(raw) : '';
-  const stat = source ? fs.statSync(source, { throwIfNoEntry: false }) : null;
-  console.info(`[engine] normalize recording path=${JSON.stringify(raw)} folder=${JSON.stringify(folder)} exists=${Boolean(stat)} isFile=${Boolean(stat?.isFile?.())}`);
-  if (!stat?.isFile()) return '';
-  const target = path.join(folder, 'recording');
-  if (source !== target) fs.copyFileSync(source, target);
-  return target;
-}
-
 async function resolveSpotifyRecording(track) {
   const sourceUrl = track?.lookupUrl || track?.sourceUrl;
   if (sourceUrl && !spotifyTrackUrl.test(sourceUrl)) throw new Error('Spotify track URL không hợp lệ.');
@@ -772,7 +667,9 @@ handle('pick-audio', async () => {
   });
   if (result.canceled) return null;
   releasePreviewFolder();
-  selectedAudio = result.filePaths[0];
+  const filePath = validateRegularFile(result.filePaths[0], { extRegex: AUDIO_EXT_RE, maxBytes: MAX_AUDIO_BYTES, label: 'Tệp âm thanh' });
+  registerAllowedFile(filePath);
+  selectedAudio = filePath;
   return { name: path.basename(selectedAudio), segment };
 });
 handle('open-local-audio', async () => {
@@ -783,7 +680,8 @@ handle('open-local-audio', async () => {
     filters: [{ name: 'Tệp âm thanh', extensions: ['wav', 'mp3', 'm4a', 'flac', 'aac', 'ogg', 'opus', 'webm'] }]
   });
   if (result.canceled) return null;
-  const filePath = result.filePaths[0];
+  const filePath = validateRegularFile(result.filePaths[0], { extRegex: AUDIO_EXT_RE, maxBytes: MAX_AUDIO_BYTES, label: 'Tệp âm thanh' });
+  registerAllowedFile(filePath);
   resetPreview();
   busy = true;
   try {
@@ -807,12 +705,13 @@ handle('pick-background', async () => {
     filters: [{ name: 'Hình ảnh', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
   });
   if (result.canceled) return null;
-  const filePath = result.filePaths[0];
+  const filePath = validateRegularFile(result.filePaths[0], { extRegex: IMAGE_EXT_RE, maxBytes: MAX_IMAGE_BYTES, label: 'Ảnh nền' });
+  registerAllowedFile(filePath);
   return { path: filePath, url: pathToFileURL(filePath).href, name: path.basename(filePath) };
 });
 handle('poster-background', async (theme, background) => {
   const chosen = themes.includes(theme) ? theme : 'classic';
-  const image = typeof background === 'string' && /\.(png|jpe?g|webp)$/i.test(background) && fs.existsSync(background) ? background : '';
+  const image = validateBackgroundInput(background, { requireAllowed: true });
   const cached = !image && posterCache.get(chosen);
   if (cached) return cached;
   const result = run('poster-background', JSON.stringify({ theme: chosen, background: image }), undefined, true)
@@ -841,29 +740,29 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
     recordingMissing: !segmentSnapshot && !selectedAudio && !activeSegment?.youtubeId && !activeSegment?.recordingUrl
   }));
   if (busy || !activeSegment) throw new Error('Đoạn nhạc chưa sẵn sàng.');
-  let resolvedFolder;
-  let audio = segmentSnapshot ? queuedRecordings.get(recordingToken) : selectedAudio;
-  if (!segmentSnapshot && !audio && (activeSegment.lookupUrl || activeSegment.sourceUrl || draft?.track?.lookupUrl || draft?.track?.sourceUrl || validTrackMetadata(activeSegment)) &&
-      (activeSegment.source === 'spotify' || activeSegment.recordingPending === true ||
-       !activeSegment.youtubeId && !activeSegment.recordingUrl)) {
-    const resolved = await resolveSpotifyRecording(activeSegment);
-    resolvedFolder = resolved.folder;
-    audio = resolved.path;
-    activeSegment = { ...activeSegment, ...resolved.track, sourceUrl: resolved.sourceUrl };
-    segment = activeSegment;
-  }
-  if ((recordingToken || activeSegment.source === 'local') && !audio) {
-    throw new Error('Chọn lại tệp bản thu trước khi tiếp tục.');
-  }
-  const duration = Math.round((end - start) * 1000) / 1000;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > 86400 || duration < 1)
-    throw new Error('Chọn đoạn dài ít nhất 1 giây trong bản thu.');
-  if (captions && (captions.captionRange?.[0] !== start || captions.captionRange?.[1] !== end)) {
-    throw new Error('Phụ đề chưa khớp với đoạn đã chọn.');
-  }
   busy = true;
+  let resolvedFolder;
   let queuedFolder;
   try {
+    let audio = segmentSnapshot ? queuedRecordings.get(recordingToken) : selectedAudio;
+    if (!segmentSnapshot && !audio && (activeSegment.lookupUrl || activeSegment.sourceUrl || draft?.track?.lookupUrl || draft?.track?.sourceUrl || validTrackMetadata(activeSegment)) &&
+        (activeSegment.source === 'spotify' || activeSegment.recordingPending === true ||
+         !activeSegment.youtubeId && !activeSegment.recordingUrl)) {
+      const resolved = await resolveSpotifyRecording(activeSegment);
+      resolvedFolder = resolved.folder;
+      audio = resolved.path;
+      activeSegment = { ...activeSegment, ...resolved.track, sourceUrl: resolved.sourceUrl };
+      segment = activeSegment;
+    }
+    if ((recordingToken || activeSegment.source === 'local') && !audio) {
+      throw new Error('Chọn lại tệp bản thu trước khi tiếp tục.');
+    }
+    const duration = Math.round((end - start) * 1000) / 1000;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > 86400 || duration < 1)
+      throw new Error('Chọn đoạn dài ít nhất 1 giây trong bản thu.');
+    if (captions && (captions.captionRange?.[0] !== start || captions.captionRange?.[1] !== end)) {
+      throw new Error('Phụ đề chưa khớp với đoạn đã chọn.');
+    }
     const fromCache = mode === 'preview-audio' && cacheId && !selectedAudio && restoreClip(start, end, speed);
     if (fromCache) {
       currentPreview = fromCache;
@@ -929,9 +828,8 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
     if (typeof fadeAudio === 'boolean') request.fadeAudio = fadeAudio;
     if (['both', 'audio_only', 'silent_only'].includes(exportMode)) request.exportMode = exportMode;
     if (themes.includes(theme)) request.theme = theme;
-    if (typeof backgroundImage === 'string' && backgroundImage.trim() && fs.existsSync(backgroundImage.trim())) {
-      request.backgroundImage = backgroundImage.trim();
-    }
+    const validBg = validateBackgroundInput(backgroundImage, { requireAllowed: true });
+    if (validBg) request.backgroundImage = validBg;
     if (typeof saveSrt === 'boolean') request.saveSrt = saveSrt;
     if (speed !== 1) request.playbackSpeed = speed;
     if (!request.originalVietnamese && (mode === 'preview-translate' || mode === 'preview-export')) {
@@ -1058,8 +956,11 @@ function readDraft(name) {
   const full = draftPath(name);
   if (!fs.existsSync(full)) throw new Error('Không tìm thấy bản nháp cho video này.');
   const data = JSON.parse(fs.readFileSync(full, 'utf8'));
-  if (data.backgroundImage && fs.existsSync(data.backgroundImage)) {
-    data.backgroundPreviewUrl = pathToFileURL(data.backgroundImage).href;
+  const safeDraftBg = validateBackgroundInput(data.backgroundImage, { requireAllowed: false });
+  if (safeDraftBg) {
+    registerAllowedFile(safeDraftBg);
+    data.backgroundImage = safeDraftBg;
+    data.backgroundPreviewUrl = pathToFileURL(safeDraftBg).href;
   } else {
     data.backgroundPreviewUrl = '';
   }
@@ -1107,8 +1008,7 @@ handle('export-cover', async (payload = {}) => {
       title: typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : 'Tiktok Music',
       artist: typeof payload.artist === 'string' ? payload.artist.trim() : '',
       theme: themes.includes(payload.theme) ? payload.theme : 'classic',
-      backgroundImage: typeof payload.backgroundImage === 'string' && payload.backgroundImage.trim() && fs.existsSync(payload.backgroundImage.trim())
-        ? payload.backgroundImage.trim() : '',
+      backgroundImage: validateBackgroundInput(payload.backgroundImage, { requireAllowed: true }),
       outputName: typeof payload.outputName === 'string' ? payload.outputName.trim() : ''
     };
     const res = await run('export-cover', JSON.stringify(req));

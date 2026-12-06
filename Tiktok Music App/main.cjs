@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { soundCloudRecording, discoverItunes, discoverSpotify, discoverSoundCloud, discoverBillboard } = require('./lib/discovery.cjs');
+const { fetchDiscovery, soundCloudRecording, discoverItunes, discoverSpotify, discoverSoundCloud, discoverBillboard } = require('./lib/discovery.cjs');
 const { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, AUDIO_EXT_RE, IMAGE_EXT_RE, registerAllowedFile, validateRegularFile, validateBackgroundInput, normalizeResolvedRecording } = require('./lib/security.cjs');
 
 // Keep the pre-rename profile while respecting an explicit profile override.
@@ -19,8 +19,8 @@ if (profile) {
 }
 
 const project = path.resolve(app.isPackaged ? path.dirname(process.execPath) : __dirname, '..');
-const engine = path.join(project, 'VHS Studio files');
-const output = path.join(project, 'Video VHS');
+const engine = path.join(project, 'Tiktok Studio files');
+const output = path.join(project, 'Video Tiktok');
 const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
 let window;
 let folder;
@@ -41,7 +41,7 @@ const themes = ['classic', 'retro_purple', 'midnight_neon', 'warm_tape', 'ocean_
 
 const posterScript = `
 import base64, io, json, sys
-from render_vhs import backdrop
+from render_tiktok import backdrop
 args = json.load(sys.stdin)
 image = backdrop(" ", " ", args["theme"], args["background"])
 image.thumbnail((360, 640))
@@ -53,7 +53,7 @@ print(json.dumps(base64.b64encode(output.getvalue()).decode("ascii")))
 const timelineScript = `
 import json, sys
 from pathlib import Path
-from vhs_ai import ffmpeg, probe_audio
+from tiktok_ai import ffmpeg, probe_audio
 
 request = json.load(sys.stdin)
 folder = Path(request["folder"])
@@ -107,7 +107,7 @@ function run(mode, input, argument, background = false, signal) {
     const script = mode === 'timeline-waveform' ? timelineScript : mode === 'poster-background' ? posterScript : null;
     const command = script
       ? ['-B', '-c', script]
-      : ['-B', path.join(engine, 'vhs_ai.py'), '--' + mode];
+      : ['-B', path.join(engine, 'tiktok_ai.py'), '--' + mode];
     if (argument) command.push(argument);
     const debugInput = ['resolve-recording', 'music-search', 'preview-export'].includes(mode);
     if (debugInput) console.info(`[engine] start mode=${mode} argv=${JSON.stringify(command.slice(2))} stdinBytes=${Buffer.byteLength(input || '', 'utf8')}`);
@@ -414,7 +414,7 @@ function restoreClip(start, end, playbackSpeed = 1) {
     const saved = readClipCache(root, '.preview.json');
     if (!validPreview(saved) || (start !== undefined && (saved.start !== start || saved.end !== end || (saved.playbackSpeed ?? 1) !== playbackSpeed))) continue;
     try {
-      folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'vhs-glass-'));
+      folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
       const copy = path.join(folder, randomUUID() + '.wav');
       fs.copyFileSync(path.join(root, cacheId + '-' + saved.start + '-' + saved.end + '.wav'), copy);
       return { ...saved, url: pathToFileURL(copy).href };
@@ -489,7 +489,7 @@ async function resolveSpotifyRecording(track) {
     candidates = found.results.filter(item => hasRecording(item));
   }
   console.info(`[export] search result candidates=${candidates.length}`);
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'vhs-glass-'));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
   if (!candidates.length) {
     try {
       console.info('[export] resolve start metadata');
@@ -533,9 +533,13 @@ handle('search', async query => {
   return response;
 });
 
+const suggestCache = new Map();
 handle('suggest-music', async query => {
   const term = typeof query === 'string' ? query.trim() : '';
   if (term.length < 2 || term.length > 160) return [];
+  const cacheKey = term.toLowerCase();
+  const cached = suggestCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.items;
   const url = new URL('https://itunes.apple.com/search');
   url.search = new URLSearchParams({ term, country: 'VN', media: 'music', entity: 'song', limit: '16' });
   const { results } = await (await fetchDiscovery(url)).json();
@@ -548,7 +552,10 @@ handle('suggest-music', async query => {
     if (!suggestions.has(key)) suggestions.set(key, { title, artist });
     if (suggestions.size === 6) break;
   }
-  return [...suggestions.values()];
+  const items = [...suggestions.values()];
+  if (suggestCache.size > 50) suggestCache.clear();
+  suggestCache.set(cacheKey, { items, expiresAt: Date.now() + 120_000 });
+  return items;
 });
 
 function segmentRequest(track) {
@@ -590,25 +597,47 @@ handle('segment', async track => {
           fs.statSync(path.join(folder, 'recording'), { throwIfNoEntry: false })?.isFile()) {
         return { ...segment, savedPreview: null };
       }
-      const { results, spotifyUnconfigured, unavailableSources } = await searchMusic(url);
-      const candidates = results.filter(item => item.source === 'spotify' && item.sourceUrl === url && hasRecording(item));
-      if (!candidates.length) {
+      let candidates = [];
+      let spotifyUnconfigured = false;
+      let unavailableSources = [];
+      try {
+        const found = await searchMusic(url);
+        spotifyUnconfigured = found.spotifyUnconfigured;
+        unavailableSources = found.unavailableSources;
+        candidates = found.results.filter(item => item.source === 'spotify' && item.sourceUrl === url && hasRecording(item));
+      } catch {}
+      if (!candidates.length && validTrackMetadata(track)) {
+        try {
+          const fallback = await searchMusic(`${track.title} ${track.artist}`);
+          candidates = fallback.results
+            .filter(item => hasRecording(item))
+            .map(item => item.source === 'spotify' ? item : { ...item, source: 'spotify', sourceUrl: url });
+        } catch {}
+      }
+      preparedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
+      let resolved;
+      if (candidates.length) {
+        const firstCandidate = candidates[0];
+        const request = segmentRequest({ ...track, ...firstCandidate, title: track.title, artist: track.artist,
+          catalogId: track.catalogId, duration: firstCandidate.duration || track.duration });
+        const savedCandidate = readSavedSegment(segmentCacheId(request));
+        if (!savedCandidate || (request.youtubeId && savedCandidate.lyricsLookupVersion !== 3)) {
+          activeSpotifyLyrics = new AbortController();
+          const input = JSON.stringify(request);
+          const result = run('preview-segment', input, undefined, true, activeSpotifyLyrics.signal).catch(() => null);
+          prefetchedLyrics = { input, result };
+        }
+        resolved = await run('resolve-recording', JSON.stringify({ results: candidates, folder: preparedFolder }));
+      } else if (validTrackMetadata(track)) {
+        resolved = await run('resolve-recording', JSON.stringify({
+          sourceUrl: url, lookupUrl: url, title: track.title, artist: track.artist,
+          duration: Number(track.duration) || 0, folder: preparedFolder
+        }));
+      } else {
         if (spotifyUnconfigured) throw new Error('Spotify chưa được cấu hình.');
         if (unavailableSources.length) throw new Error('Chưa lấy được bản thu cho bài Spotify này. Hãy thử lại.');
         throw new Error('Chưa tìm thấy bản thu SoundCloud hoặc YouTube khớp với bài Spotify này.');
       }
-      preparedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'vhs-glass-'));
-      const firstCandidate = candidates[0];
-      const request = segmentRequest({ ...track, ...firstCandidate, title: track.title, artist: track.artist,
-        catalogId: track.catalogId, duration: firstCandidate.duration || track.duration });
-      const savedCandidate = readSavedSegment(segmentCacheId(request));
-      if (!savedCandidate || (request.youtubeId && savedCandidate.lyricsLookupVersion !== 3)) {
-        activeSpotifyLyrics = new AbortController();
-        const input = JSON.stringify(request);
-        const result = run('preview-segment', input, undefined, true, activeSpotifyLyrics.signal).catch(() => null);
-        prefetchedLyrics = { input, result };
-      }
-      const resolved = await run('resolve-recording', JSON.stringify({ results: candidates, folder: preparedFolder }));
       activeSpotifyLyrics?.signal.throwIfAborted();
       const recordingPath = normalizeResolvedRecording(resolved, preparedFolder);
       if (!resolved?.track || !recordingPath) {
@@ -768,8 +797,8 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
       currentPreview = fromCache;
       return fromCache;
     }
-    if (segmentSnapshot) queuedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'vhs-glass-queue-'));
-    else folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'vhs-glass-'));
+    if (segmentSnapshot) queuedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-queue-'));
+    else folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
     if (!segmentSnapshot && !audio && timelineJob && mode !== 'preview-translate') {
       await timelineJob.recording.catch(() => {});
     }
@@ -904,7 +933,7 @@ handle('timeline', () => {
   if (timelineJob) return timelineJob.result;
   if (!segment || (segment.source === 'local' && !selectedAudio)) throw new Error('Chọn tệp bản thu trước.');
   if (busy) throw new Error('Đang xử lý bài hát. Hãy thử tải lại sóng nhạc.');
-  folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'vhs-glass-'));
+  folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
   const workFolder = folder;
   const localAudio = selectedAudio;
   const { title, artist, youtubeId, recordingUrl, duration, end } = segment;
@@ -980,7 +1009,7 @@ handle('resume-draft', name => {
   const source = { ...(data.track || {}), ...savedSegment };
   resetPreview();
   const savedAudio = data.audioPath;
-  const oldClip = savedAudio && /^vhs-glass(?:-queue)?-/i.test(path.basename(path.dirname(savedAudio))) &&
+  const oldClip = savedAudio && /^(?:vhs-glass|tiktok-music)(?:-queue)?-/i.test(path.basename(path.dirname(savedAudio))) &&
     /^(?:preview|recognition)\.wav$/i.test(path.basename(savedAudio));
   selectedAudio = savedAudio && !oldClip && fs.existsSync(savedAudio) ? savedAudio : '';
   const { audioPath, ...draft } = data;

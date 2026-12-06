@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def find_ffmpeg():
-    env_override = os.environ.get("VHS_FFMPEG", "").strip()
+    env_override = os.environ.get("TIKTOK_FFMPEG", "") or os.environ.get("VHS_FFMPEG", "").strip()
     if env_override and Path(env_override).is_file():
         return Path(env_override)
     system_ffmpeg = shutil.which("ffmpeg")
@@ -411,13 +411,13 @@ def render(args):
                 staged.replace(args.output)
                 return
             last_error = err
-        raise RuntimeError(f"FFmpeg could not encode the VHS clip: {last_error}")
+        raise RuntimeError(f"FFmpeg could not encode the Tiktok clip: {last_error}")
     finally:
         staged.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Render the VHS template with two synced SRT files.")
+    parser = argparse.ArgumentParser(description="Render the Tiktok template with two synced SRT files.")
     parser.add_argument("title")
     parser.add_argument("artist")
     parser.add_argument("original", type=Path)

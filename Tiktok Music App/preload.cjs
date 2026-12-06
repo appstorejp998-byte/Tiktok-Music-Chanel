@@ -1,5 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
-contextBridge.exposeInMainWorld('vhs', {
+contextBridge.exposeInMainWorld('tiktok', {
   search: query => ipcRenderer.invoke('search', query),
   suggestMusic: query => ipcRenderer.invoke('suggest-music', query),
   discover: source => ipcRenderer.invoke('discover', source),

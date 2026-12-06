@@ -11,7 +11,7 @@ Các mục như tìm bài, nghe thử, dịch lời, xuất MP4 và hủy render
 Mở PowerShell trong thư mục:
 
 ```powershell
-cd "D:\Creation\Tiktok\Tiktok Music Chanel\VHS Glass App"
+cd "D:\Creation\Tiktok\Tiktok Music Chanel\Tiktok Music App"
 ```
 
 Nếu đây là lần đầu chạy hoặc `node_modules` chưa đúng máy Windows:
@@ -41,7 +41,7 @@ npm start
 Từ thư mục dự án, nhấp đúp:
 
 ```text
-Chay QA VHS Windows.bat
+Chay QA Tiktok Windows.bat
 ```
 
 Hoặc mở PowerShell:
@@ -69,7 +69,7 @@ Sau khi cửa sổ Electron mở, kiểm tra theo thứ tự này:
 9. Mở MP4 không nhạc, xác nhận không còn audio stream.
 10. Bắt đầu một tác vụ dài rồi bấm hủy. Xác nhận app không treo và có thể thao tác tác vụ mới.
 11. Thử một bài chưa có video mẫu. App phải báo chưa có video, không mở nhầm video Stronger.
-12. Kiểm tra thư mục `Video VHS`, xác nhận file mới có tên đúng và không ghi đè nhầm file cũ.
+12. Kiểm tra thư mục `Video Tiktok`, xác nhận file mới có tên đúng và không ghi đè nhầm file cũ.
 
 ## Điều kiện đạt
 

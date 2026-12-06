@@ -6,9 +6,9 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$app = Join-Path $root 'VHS Glass App'
-$engine = Join-Path $root 'VHS Studio files'
-$output = Join-Path $root 'Video VHS'
+$app = Join-Path $root 'Tiktok Music App'
+$engine = Join-Path $root 'Tiktok Studio files'
+$output = Join-Path $root 'Video Tiktok'
 $log = Join-Path $root ("QA report {0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $results = New-Object System.Collections.Generic.List[string]
 
@@ -21,12 +21,12 @@ function RunChecked($name, $file, [string[]]$args, $working) {
   else { Fail $name (($outputLines -join ' ') -replace '\s+', ' ') }
 }
 
-"VHS Windows QA - $(Get-Date)" | Set-Content $log -Encoding UTF8
+"Tiktok Windows QA - $(Get-Date)" | Set-Content $log -Encoding UTF8
 Write-Host "Project: $root" -ForegroundColor Cyan
 
-if (-not (Test-Path $app)) { Fail 'VHS Glass App folder' 'Missing'; exit 1 }
-if (-not (Test-Path $engine)) { Fail 'VHS Studio files folder' 'Missing'; exit 1 }
-if (-not (Test-Path $output)) { Fail 'Video VHS folder' 'Missing'; exit 1 }
+if (-not (Test-Path $app)) { Fail 'Tiktok Music App folder' 'Missing'; exit 1 }
+if (-not (Test-Path $engine)) { Fail 'Tiktok Studio files folder' 'Missing'; exit 1 }
+if (-not (Test-Path $output)) { Fail 'Video Tiktok folder' 'Missing'; exit 1 }
 Pass 'Project folders'
 
 $node = Get-Command node -ErrorAction SilentlyContinue
@@ -65,11 +65,11 @@ if ($python) {
   $py = @'
 import ast, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-for name in ("vhs_ai.py", "render_vhs.py"):
+for name in ("tiktok_ai.py", "render_tiktok.py"):
     ast.parse((root/name).read_text(encoding="utf-8"), filename=name)
     print(name + " AST OK")
 '@
-  $tmp = Join-Path $env:TEMP 'vhs_ast_check.py'
+  $tmp = Join-Path $env:TEMP 'tiktok_ast_check.py'
   $py | Set-Content $tmp -Encoding UTF8
   & python $tmp $engine 2>&1
   if ($LASTEXITCODE -eq 0) { Pass 'Python AST' } else { Fail 'Python AST' }

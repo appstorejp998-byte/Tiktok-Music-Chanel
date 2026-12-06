@@ -1,7 +1,7 @@
 ﻿import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-const api = window.vhs;
+const api = window.tiktok;
 
 function Settings({ busy, onPickFolder }) {
   const [configured, setConfigured] = useState(false);
@@ -168,7 +168,7 @@ const exportModes = [
 ];
 const speedOptions = [[0.85, '0.85x Chậm'], [1, '1.0x Gốc'], [1.15, '1.15x Nhanh']];
 const libraryFilters = [['all', 'Tất cả'], ['audio', 'Có nhạc'], ['silent', 'Không tiếng'], ['draft', 'Có bản nháp']];
-const DEFAULTS_KEY = 'vhs_glass_defaults_v1';
+const DEFAULTS_KEY = 'tiktok_music_defaults_v1';
 function readDefaults() {
   try { return JSON.parse(localStorage.getItem(DEFAULTS_KEY) || '{}') || {}; }
   catch { return {}; }
@@ -385,7 +385,7 @@ function App() {
   const [step, setStep] = useState(0);
   const [query, setQuery] = useState('');
   const [recentQueries, setRecentQueries] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('vhs_recent_queries') || '[]').filter(Boolean).slice(0, 8); }
+    try { return JSON.parse(localStorage.getItem('tiktok_recent_queries') || '[]').filter(Boolean).slice(0, 8); }
     catch { return []; }
   });
   const [searchFocused, setSearchFocused] = useState(false);
@@ -532,12 +532,12 @@ function App() {
   function rememberQuery(value) {
     const next = [value, ...recentQueries.filter(item => item.toLowerCase() !== value.toLowerCase())].slice(0, 8);
     setRecentQueries(next);
-    try { localStorage.setItem('vhs_recent_queries', JSON.stringify(next)); } catch {}
+    try { localStorage.setItem('tiktok_recent_queries', JSON.stringify(next)); } catch {}
   }
 
   function clearRecentQueries() {
     setRecentQueries([]);
-    try { localStorage.removeItem('vhs_recent_queries'); } catch {}
+    try { localStorage.removeItem('tiktok_recent_queries'); } catch {}
   }
 
   function changeQuery(event) {
@@ -1408,7 +1408,7 @@ function App() {
     clockLower, clockUpper, cutStart, clipDuration, playbackSpeed]);
   const showOriginal = useFullLyrics || subtitleMode === 'bilingual' || originalVietnamese;
 
-  const videoTitle = file => file.name.replace(/(?: - (?:VHS|Tiktok Music))?(?: - co nhac)?\.mp4$/i, '');
+  const videoTitle = file => file.name.replace(/(?: - (?:VHS|Tiktok Music|Tiktok))?(?: - co nhac)?\.mp4$/i, '');
   const filteredLibrary = library.filter(file => {
     const matchesText = !libQuery.trim() || file.name.toLowerCase().includes(libQuery.trim().toLowerCase());
     if (!matchesText) return false;
@@ -1609,7 +1609,7 @@ function App() {
         </section>
         <section><h2>Video gần đây</h2>{library.slice(0, 2).map(file =>
           <div key={file.name} className="output">
-            <img src="VhsPoster.png" alt=""/><span>{videoTitle(file)}</span>
+            <img src="TiktokPoster.png" alt=""/><span>{videoTitle(file)}</span>
             <div className="output-actions">
               <button className="action mini" type="button" disabled={busy} onClick={() => playVideo(file)}>Xem thử</button>
               {file.hasDraft && <button className="action mini" type="button" disabled={busy} onClick={() => openDraft(file)}>Sửa lại</button>}
@@ -1627,7 +1627,7 @@ function App() {
         </div>
         {!filteredLibrary.length && <p>Chưa có video phù hợp.</p>}
         {filteredLibrary.map(file => <div key={file.name} className="output">
-          <img src="VhsPoster.png" alt=""/><span>{videoTitle(file)} · {/co nhac/i.test(file.name) ? 'Có nhạc' : 'Không tiếng'}</span>
+          <img src="TiktokPoster.png" alt=""/><span>{videoTitle(file)} · {/co nhac/i.test(file.name) ? 'Có nhạc' : 'Không tiếng'}</span>
           <div className="output-actions">
             <button className="action" type="button" disabled={busy} onClick={() => playVideo(file)}>Xem thử</button>
             {file.hasDraft && <button className="action" type="button" disabled={busy} onClick={() => openDraft(file)}>Sửa lại</button>}

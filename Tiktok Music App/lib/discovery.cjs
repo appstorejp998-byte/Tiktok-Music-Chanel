@@ -102,4 +102,4 @@ async function discoverBillboard() {
   });
 }
 
-module.exports = { soundCloudRecording, discoverItunes, discoverSpotify, discoverSoundCloud, discoverBillboard };
+module.exports = { fetchDiscovery, soundCloudRecording, discoverItunes, discoverSpotify, discoverSoundCloud, discoverBillboard };

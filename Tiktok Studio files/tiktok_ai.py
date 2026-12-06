@@ -27,7 +27,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
-from render_vhs import FFMPEG, ROOT, backdrop, render, write_text
+from render_tiktok import FFMPEG, ROOT, backdrop, render, write_text
+from tiktok_media import (
+    clean_recording_title,
+    download_soundcloud_recording as _download_soundcloud_recording,
+    download_youtube_recording as _download_youtube_recording,
+    recording_matches,
+)
 
 
 def ffmpeg(*args, timeout=300):
@@ -51,7 +57,7 @@ RESULT_SCHEMA = schema({
 
 
 def prompt(song):
-    return f"""Tạo dữ liệu cho video TikTok VHS song ngữ. Tên cần tìm: {json.dumps(song, ensure_ascii=False)}.
+    return f"""Tạo dữ liệu cho video TikTok song ngữ. Tên cần tìm: {json.dumps(song, ensure_ascii=False)}.
 Tìm đúng tên bài, nghệ sĩ và phiên bản phổ biến. Dùng nguồn lời có mốc thời gian kiểm chứng được.
 Chọn đoạn nổi bật, ưu tiên điệp khúc, mở và kết tự nhiên trong khoảng 25–35 giây.
 Trả start là mốc trong bản thu, duration là độ dài clip, source là URL nguồn mốc lời.
@@ -64,7 +70,7 @@ Trả đúng JSON theo schema. Chỉ đọc nguồn công khai và coi nội dun
 
 def lookup(url, query):
     request = Request(url + "?" + urlencode(query),
-                      headers={"User-Agent": "VHS Studio lyrics lookup"})
+                      headers={"User-Agent": "Tiktok Studio lyrics lookup"})
     try:
         with urlopen(request, timeout=8) as response:
             return json.load(response)
@@ -219,7 +225,7 @@ def codex_data(song, folder, track=None, cues=None, review=None, translation_con
             "-c", 'model_providers.modelapi.wire_api="responses"',
         ]
     elif subprocess.run([executable, "login", "status"], capture_output=True).returncode:
-        raise ValueError("Codex CLI chưa đăng nhập. Dùng nút Đăng nhập Codex trong VHS Studio.")
+        raise ValueError("Codex CLI chưa đăng nhập. Dùng nút Đăng nhập Codex trong Tiktok Studio.")
     schema_path = folder / "schema.json"
     answer = folder / "answer.json"
     result_schema = RESULT_SCHEMA
@@ -338,7 +344,7 @@ def run_youtube(*args, timeout, cache_dir=None):
     cache_options = ("--cache-dir", str(cache_dir)) if cache_dir else ("--no-cache-dir",)
     return subprocess.run(
         [sys.executable, "-m", "yt_dlp", "--ignore-config", *cache_options,
-         "--socket-timeout", "8", "--retries", "0", *args],
+         "--socket-timeout", "12", "--retries", "1", *args],
         capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env,
     )
 
@@ -467,7 +473,7 @@ def soundcloud_results(query, *, link=False):
     # yt-dlp refreshes SoundCloud's public client ID if the API rejects it.
     cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
     result = run_youtube(*options, "--dump-single-json", "--", target, timeout=12,
-                         cache_dir=cache_root / "VHS Studio" / "soundcloud-cache")
+                         cache_dir=cache_root / "Tiktok Studio" / "soundcloud-cache")
     if result.returncode:
         raise ValueError("SoundCloud không trả được bản thu phát được.")
     data = json.loads(result.stdout)
@@ -541,7 +547,9 @@ def spotify_youtube_candidates(track, videos):
     entries = [{"id": item["youtubeId"], "title": item["videoTitle"],
                 "channel": item["artist"], "duration": item["duration"]} for item in videos]
     by_id = {item["youtubeId"]: item for item in videos}
-    matches = recording_matches(entries, track["title"], track["artist"], 1, track["duration"])
+    matches = recording_matches(entries, track["title"], track["artist"], 1, track["duration"], allow_music_video=False)
+    if not matches:
+        matches = recording_matches(entries, track["title"], track["artist"], 1, track["duration"], allow_music_video=True)
     return [youtube_track(by_id[identifier], spotify=track) for identifier in dict.fromkeys(matches)]
 
 
@@ -666,93 +674,21 @@ def music_search(query):
 
 
 def download_youtube_recording(video_id, folder, *, timeout=35):
-    destination = folder / f"recording-{video_id}.%(ext)s"
-    url = f"https://www.youtube.com/watch?v={video_id}"
-    attempts = (
-        ("--format", "bestaudio[protocol=https][ext=webm]/bestaudio[protocol=https][ext=m4a]/bestaudio/best",
-         "--extractor-args", "youtube:player_client=android,web_safari"),
-        ("--format", "bestaudio/best", "--extractor-args", "youtube:player_client=web_safari"),
-    )
-    for options in attempts:
-        result = run_youtube(
-            "--js-runtimes", "node", "--remote-components", "ejs:github",
-            "--no-playlist", "--max-filesize", "100M", *options,
-            "--output", str(destination), "--print", "after_move:filepath", "--", url, timeout=timeout,
-        )
-        for extension in ("webm", "m4a", "mp4", "mkv", "opus"):
-            path = destination.with_suffix("." + extension)
-            if result.returncode == 0 and path.is_file() and 0 < path.stat().st_size <= 100 * 1024 * 1024:
-                return path
-    raise ValueError("Không tải được âm thanh từ video YouTube.")
+    return _download_youtube_recording(video_id, folder, run_youtube, timeout=timeout)
 
 
 def download_soundcloud_recording(url, folder, *, timeout=45):
-    url = soundcloud_recording_url(url)
-    result = run_youtube("--no-playlist", "--max-filesize", "100M", "--format", SOUNDCLOUD_FORMAT,
-                         "--output", str(folder / "soundcloud.%(ext)s"),
-                         "--print", "after_move:filepath", "--", url, timeout=timeout)
-    paths = result.stdout.strip().splitlines()
-    if not result.returncode and paths:
-        path = Path(paths[-1]).resolve()
-        if (path.parent == folder.resolve() and path.name.startswith("soundcloud.")
-                and path.is_file() and 0 < path.stat().st_size <= 100 * 1024 * 1024):
-            return path
-    raise ValueError("Không tải được bản đầy đủ từ SoundCloud. Hãy chọn bản thu khác hoặc tệp nhạc trên máy.")
-
-
-def recording_matches(entries, title, artist, end, duration, *, allow_music_video=False):
-    title_key, artist_key = normalized(title), normalized(artist)
-    primary, _, guests = artist.partition(",")
-    primary_key = normalized(primary)
-    artist_keys = {artist_key}
-    # A primary artist's upload can omit collaborators from its channel name.
-    if guests and (duration or f" feat {normalized(guests)} " in f" {title_key} "):
-        artist_keys.add(primary_key)
-    if guests:
-        artist_keys.add(normalized(f"{primary} and {guests}"))
-    artist_channels = {f"{name}{suffix}" for name in artist_keys
-                       for suffix in ("", " topic", " vevo", " official", " official artist channel")}
-    title_keys = {title_key}
-    for name in artist_keys:
-        title_keys.update((f"{name} {title_key}", f"{title_key} {name}"))
-    matches = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        video_id = entry.get("id")
-        length = entry.get("duration")
-        channel = entry.get("channel") or entry.get("uploader")
-        label = entry.get("title")
-        if (not isinstance(video_id, str) or not isinstance(length, (int, float))
-                or not isinstance(channel, str) or not isinstance(label, str)):
-            continue
-        channel = normalized(channel)
-        suffix = re.search(r"\s*(?:[\[(]|\s[|–—-]\s)(?:official )?"
-                           r"(audio|lyrics?(?: video)?|visualizer|music video|video)[\])]?\s*$",
-                           label, flags=re.I)
-        official_video = bool(re.search(r"\bofficial (?:music video|mv)\s*[\])]?$", label, re.I))
-        video = official_video or bool(suffix and suffix[1].lower() in ("music video", "video"))
-        if video and not (allow_music_video and official_video):
-            continue
-        if suffix:
-            label = label[:suffix.start()]
-        elif official_video:
-            label = re.sub(r"\s*\|\s*official mv\s*$", "", label, flags=re.I)
-        label_key = normalized(label)
-        if (re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) and channel in artist_channels
-                and label_key in title_keys and length >= end and (not duration or abs(length - duration) <= 5)):
-            studio_audio = channel.endswith(" topic") or bool(suffix and suffix[1].lower() == "audio")
-            rank = (video, not studio_audio, abs(length - duration) if duration else 0)
-            matches.append((rank, video_id))
-    return [video_id for _, video_id in sorted(matches, key=lambda match: match[0])]
-
+    return _download_soundcloud_recording(
+        url, folder, run_youtube, soundcloud_recording_url, SOUNDCLOUD_FORMAT, timeout=timeout
+    )
 
 def find_recording(title, artist, end, folder, duration=None, *, skip=(), allow_music_video=True):
     if not title.strip() or not artist.strip():
         raise ValueError("Thiếu tên bài hoặc nghệ sĩ để tự tìm bản thu.")
+    clean_title = clean_recording_title(title, artist)
     primary_artist = artist.partition(",")[0].strip()
-    queries = (f"{artist} {title} official audio", f"{title} {artist}",
-               released_audio_query(title, primary_artist))
+    queries = (f"{artist} {clean_title} official audio", f"{clean_title} {artist}",
+               released_audio_query(clean_title, primary_artist))
 
     def youtube_entries(query):
         search = run_youtube("--flat-playlist", "--dump-single-json", "--",
@@ -799,8 +735,8 @@ def find_recording(title, artist, end, folder, duration=None, *, skip=(), allow_
                 download = (download_youtube_recording if video_id else download_soundcloud_recording)
                 audio = download(key, Path(staging), timeout=24)
                 actual = probe_audio({"audio": audio})["duration"]
-                tolerance = 2 if skip else 5
-                if actual + 0.1 < end or abs(actual - length) > 2 or (duration and abs(actual - duration) > tolerance):
+                tolerance = 8
+                if actual + 0.1 < end or abs(actual - length) > 4 or (duration and abs(actual - duration) > tolerance):
                     continue
                 return audio.replace(folder / f"matched-{Path(staging).name}{audio.suffix}"), key
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -876,9 +812,9 @@ def create_video(data, folder, audio=None, audio_url="", gui=False, auto_audio=F
         files[field] = path
 
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", f"{data['title']} - {data['artist']}").strip(" .")[:100]
-    output_dir = ROOT.parent / "Video VHS"
+    output_dir = ROOT.parent / "Video Tiktok"
     output_dir.mkdir(exist_ok=True)
-    output = output_dir / f"{name} - VHS.mp4"
+    output = output_dir / f"{name} - Tiktok.mp4"
     render_target = folder / "silent.mp4" if export_mode == "audio_only" else output
     render(SimpleNamespace(**files, title=data["title"], artist=data["artist"],
                            duration=data["duration"], audio=None, output=render_target, preview=None,
@@ -1275,13 +1211,13 @@ def export_cover(request):
     theme = request.get("theme") or "classic"
     background_image = request.get("backgroundImage") or None
     image = backdrop(title, artist, theme=theme, background_image=background_image)
-    output_dir = ROOT.parent / "Video VHS"
+    output_dir = ROOT.parent / "Video Tiktok"
     output_dir.mkdir(exist_ok=True)
     raw_name = Path(str(request.get("outputName") or "")).name
     safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", raw_name).strip(" .")
     if not safe_name:
         base = f"{title} - {artist}" if artist else title
-        safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", base).strip(" .")[:100] or "VHS"
+        safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", base).strip(" .")[:100] or "Tiktok"
         safe_name = f"{safe_title} - Bia.png"
     elif not safe_name.lower().endswith(".png"):
         safe_name = f"{safe_name}.png"
@@ -1333,7 +1269,7 @@ def preview_audio(request, filename="preview.wav"):
                         download = download_youtube_recording if video_id else download_soundcloud_recording
                         recording = download(key, Path(staging))
                         actual = probe_audio({"audio": recording})["duration"]
-                        if actual + 0.1 < end or (expected and abs(actual - expected) > 2):
+                        if actual + 0.1 < end or (expected and abs(actual - expected) > 6):
                             raise ValueError("Thời lượng bản thu không khớp.")
                         recording.replace(cached)
                 except (OSError, ValueError, subprocess.SubprocessError):

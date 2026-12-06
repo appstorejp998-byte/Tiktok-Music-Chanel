@@ -35,6 +35,7 @@ let busy = false;
 let activeChild = null;
 let activeSpotifyLyrics;
 let timelineJob;
+let timelineAbort = null;
 let timedLyrics;
 const posterCache = new Map();
 const themes = ['classic', 'retro_purple', 'midnight_neon', 'warm_tape', 'ocean_blue', 'rose_dusk', 'mono_tape'];
@@ -93,6 +94,8 @@ function killChild(child) {
 
 function cancelActiveTask() {
   activeSpotifyLyrics?.abort(new Error('Đã hủy tác vụ.'));
+  timelineAbort?.abort(new Error('Đã hủy tải sóng nhạc.'));
+  timelineAbort = null;
   if (activeChild) {
     activeChild._cancelled = true;
     killActiveChild();
@@ -245,7 +248,23 @@ function provisionSpotify() {
 
 const draftsDir = () => path.join(app.getPath('userData'), 'drafts');
 const draftBase = name => name.replace(/(?: - co nhac)?\.mp4$/i, '');
-const draftPath = name => path.join(draftsDir(), createHash('sha256').update(draftBase(name)).digest('hex') + '.json');
+const draftFileName = name => createHash('sha256').update(draftBase(name)).digest('hex') + '.json';
+function draftFolders() {
+  const dirs = [draftsDir()];
+  try {
+    const synced = fs.readFileSync(cachePreference(), 'utf8').trim();
+    if (path.isAbsolute(synced)) dirs.push(path.join(synced, 'Tiktok Music - Doan nhac', 'drafts'));
+  } catch {}
+  return dirs;
+}
+const draftPath = name => {
+  const file = draftFileName(name);
+  for (const dir of draftFolders()) {
+    const candidate = path.join(dir, file);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(draftsDir(), file);
+};
 
 function listVideos() {
   if (!fs.existsSync(output)) return [];
@@ -276,6 +295,8 @@ function notesPath(name) {
 function releasePreviewFolder() {
   const oldFolder = folder;
   const oldTimeline = timelineJob;
+  timelineAbort?.abort(new Error('Đã đổi bài hát.'));
+  timelineAbort = null;
   folder = '';
   timelineJob = null;
   timedLyrics = null;
@@ -363,11 +384,13 @@ async function restoreFromPublicDrive(request) {
   }
 }
 
-function clipCacheFolders() {
+function clipCacheFolders(forWrite = false) {
   const local = path.join(app.getPath('userData'), 'chorus-cache');
   try {
-    const synced = fs.readFileSync(cachePreference(), 'utf8');
-    return path.isAbsolute(synced) ? [local, path.join(synced, 'Tiktok Music - Doan nhac'), path.join(synced, 'VHS Glass - Doan nhac')] : [local];
+    const synced = fs.readFileSync(cachePreference(), 'utf8').trim();
+    if (!path.isAbsolute(synced)) return [local];
+    const primary = path.join(synced, 'Tiktok Music - Doan nhac');
+    return forWrite ? [local, primary] : [local, primary, path.join(synced, 'VHS Glass - Doan nhac')];
   } catch {
     return [local];
   }
@@ -393,7 +416,7 @@ function readClipCache(root, suffix, id = cacheId) {
 }
 
 function saveClipCache(suffix, data, audioPath) {
-  const roots = clipCacheFolders();
+  const roots = clipCacheFolders(true);
   let saved = true;
   for (const root of roots) {
     const target = path.join(root, cacheId + suffix);
@@ -652,13 +675,7 @@ handle('segment', async track => {
     cacheId = segmentCacheId(request);
     let saved = readSavedSegment(cacheId);
     let clip = saved && !preparedFolder ? restoreClip() : null;
-    if (!clip && !request.recordingUrl && !preparedFolder) {
-      const remote = await restoreFromPublicDrive(request);
-      if (remote) {
-        saved = remote;
-        clip = restoreClip();
-      }
-    }
+    // Bo quet Google Drive cong khai thua de tang toc mo bai moi
     const needsLyricsRefresh = request.youtubeId && saved && saved.lyricsLookupVersion !== 3;
     const input = JSON.stringify(request);
     if (saved && !needsLyricsRefresh) {
@@ -774,14 +791,14 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
   let queuedFolder;
   try {
     let audio = segmentSnapshot ? queuedRecordings.get(recordingToken) : selectedAudio;
-    if (!segmentSnapshot && !audio && (activeSegment.lookupUrl || activeSegment.sourceUrl || draft?.track?.lookupUrl || draft?.track?.sourceUrl || validTrackMetadata(activeSegment)) &&
+    if (!audio && (activeSegment.lookupUrl || activeSegment.sourceUrl || draft?.track?.lookupUrl || draft?.track?.sourceUrl || validTrackMetadata(activeSegment)) &&
         (activeSegment.source === 'spotify' || activeSegment.recordingPending === true ||
-         !activeSegment.youtubeId && !activeSegment.recordingUrl)) {
+         (!activeSegment.youtubeId && !activeSegment.recordingUrl))) {
       const resolved = await resolveSpotifyRecording(activeSegment);
       resolvedFolder = resolved.folder;
       audio = resolved.path;
       activeSegment = { ...activeSegment, ...resolved.track, sourceUrl: resolved.sourceUrl };
-      segment = activeSegment;
+      if (!segmentSnapshot) segment = activeSegment;
     }
     if ((recordingToken || activeSegment.source === 'local') && !audio) {
       throw new Error('Chọn lại tệp bản thu trước khi tiếp tục.');
@@ -894,11 +911,14 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
     if (mode === 'preview-export') {
       const outName = path.basename(result.path);
       if (draft && typeof draft === 'object') {
-        try {
-          writeCacheFile(draftPath(outName), staged =>
-            fs.writeFileSync(staged, JSON.stringify({ ...draft, audioPath: audio || '' })));
-        } catch (err) {
-          console.warn('Không lưu được bản nháp:', err.message);
+        const draftPayload = JSON.stringify({ ...draft, audioPath: audio || '' });
+        const file = draftFileName(outName);
+        for (const dir of draftFolders()) {
+          try {
+            writeCacheFile(path.join(dir, file), staged => fs.writeFileSync(staged, draftPayload));
+          } catch (err) {
+            console.warn('Không lưu được bản nháp:', err.message);
+          }
         }
       }
       return { name: outName, warning: [result.audio_error, result.reviewWarning].filter(Boolean).join(' '),
@@ -912,6 +932,7 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
     return currentPreview;
   } finally {
     busy = false;
+    if (segmentSnapshot && recordingToken) queuedRecordings.delete(recordingToken);
     if (queuedFolder) fs.rm(queuedFolder, { recursive: true, force: true }, () => {});
     if (resolvedFolder) fs.rm(resolvedFolder, { recursive: true, force: true }, () => {});
   }
@@ -939,14 +960,17 @@ handle('timeline', () => {
   const { title, artist, youtubeId, recordingUrl, duration, end } = segment;
   const seedEnd = youtubeId || recordingUrl ? 1 : Math.max(1, Math.min(end || 1, duration || 86400));
   const cached = path.join(workFolder, 'recording');
+  const controller = new AbortController();
+  timelineAbort = controller;
+  const signal = controller.signal;
   const downloadRecording = () => run('preview-audio', JSON.stringify({
       title, artist, youtubeId, recordingUrl, duration, start: seedEnd - 1, end: seedEnd, folder: workFolder, audio: ''
-    }), undefined, true).then(() => cached);
+    }), undefined, true, signal).then(() => cached);
   const recording = (async () => {
     if (localAudio) return localAudio;
     if (!fs.existsSync(cached)) await downloadRecording();
     if ((youtubeId || recordingUrl) && duration > 0) {
-      const probe = () => run('probe-audio', JSON.stringify({ audio: cached }), undefined, true);
+      const probe = () => run('probe-audio', JSON.stringify({ audio: cached }), undefined, true, signal);
       const existing = await probe().catch(() => null);
       if (!existing || existing.duration < duration - 2) {
         await fs.promises.rm(cached, { force: true });
@@ -960,7 +984,7 @@ handle('timeline', () => {
     return cached;
   })();
   const job = { recording, result: recording.then(audio => run('timeline-waveform',
-    JSON.stringify({ audio, folder: workFolder, local: Boolean(localAudio) }), undefined, true))
+    JSON.stringify({ audio, folder: workFolder, local: Boolean(localAudio) }), undefined, true, signal))
     .then(({ duration: fullDuration }) => ({
       duration: fullDuration,
       wave: 'data:image/png;base64,' + fs.readFileSync(path.join(workFolder, 'timeline.png')).toString('base64'),
@@ -968,6 +992,8 @@ handle('timeline', () => {
     })).catch(error => {
       if (timelineJob === job) timelineJob = null;
       throw error;
+    }).finally(() => {
+      if (timelineAbort === controller) timelineAbort = null;
     }) };
   timelineJob = job;
   return job.result;
@@ -1023,8 +1049,6 @@ handle('resume-draft', name => {
 });
 handle('queue-recording', () => {
   if (!selectedAudio) return '';
-  const known = [...queuedRecordings].find(([, audio]) => audio === selectedAudio);
-  if (known) return known[0];
   const token = randomUUID();
   queuedRecordings.set(token, selectedAudio);
   return token;
@@ -1061,7 +1085,16 @@ handle('open-notes', async name => {
 });
 handle('delete-video', name => {
   fs.rmSync(videoPath(name), { force: true });
-  return listVideos();
+  const base = draftBase(name);
+  const remaining = listVideos();
+  const hasSibling = remaining.some(item => draftBase(item.name) === base);
+  if (!hasSibling) {
+    fs.rmSync(path.join(output, base + '.txt'), { force: true });
+    fs.rmSync(path.join(output, base + '.srt'), { force: true });
+    const df = draftFileName(name);
+    for (const dir of draftFolders()) fs.rmSync(path.join(dir, df), { force: true });
+  }
+  return remaining;
 });
 handle('video-url', name => pathToFileURL(videoPath(name)).href);
 

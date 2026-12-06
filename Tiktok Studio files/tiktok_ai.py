@@ -32,6 +32,7 @@ from tiktok_media import (
     clean_recording_title,
     download_soundcloud_recording as _download_soundcloud_recording,
     download_youtube_recording as _download_youtube_recording,
+    fast_ytdlp_search,
     recording_matches,
 )
 
@@ -357,15 +358,21 @@ def youtube_results(query, *, timeout=25):
     video_id = youtube_recording_id(query) if is_link else None
     if is_link and not video_id:
         raise ValueError("Hãy dán link đến một video YouTube cụ thể.")
-    target = f"https://www.youtube.com/watch?v={video_id}" if video_id else f"ytsearch15:{query}"
+    target = f"https://www.youtube.com/watch?v={video_id}" if video_id else f"ytsearch12:{query}"
     options = ("--no-playlist",) if video_id else ("--flat-playlist",)
-    try:
-        result = run_youtube(*options, "--dump-single-json", "--", target, timeout=timeout)
-        data = json.loads(result.stdout)
-        entries = [data] if video_id else data["entries"]
-    except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        raise ValueError("Không đọc được kết quả YouTube. Kiểm tra link hoặc thử lại.") from None
-    if result.returncode or not isinstance(entries, list):
+    data = fast_ytdlp_search(target, flat=not video_id, timeout=timeout)
+    if isinstance(data, dict):
+        entries = [data] if video_id else data.get("entries")
+    else:
+        try:
+            result = run_youtube(*options, "--dump-single-json", "--", target, timeout=timeout)
+            data = json.loads(result.stdout)
+            entries = [data] if video_id else data["entries"]
+        except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            raise ValueError("Không đọc được kết quả YouTube. Kiểm tra link hoặc thử lại.") from None
+        if result.returncode:
+            raise ValueError("YouTube chưa trả được kết quả. Hãy thử lại.")
+    if not isinstance(entries, list):
         raise ValueError("YouTube chưa trả được kết quả. Hãy thử lại.")
     tracks = {}
     for entry in entries:
@@ -470,13 +477,14 @@ def soundcloud_recording_url(value):
 def soundcloud_results(query, *, link=False):
     target = soundcloud_recording_url(query) if link else f"scsearch12:{query}"
     options = ("--no-playlist", "--format", SOUNDCLOUD_FORMAT) if link else ("--flat-playlist",)
-    # yt-dlp refreshes SoundCloud's public client ID if the API rejects it.
-    cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
-    result = run_youtube(*options, "--dump-single-json", "--", target, timeout=12,
-                         cache_dir=cache_root / "Tiktok Studio" / "soundcloud-cache")
-    if result.returncode:
-        raise ValueError("SoundCloud không trả được bản thu phát được.")
-    data = json.loads(result.stdout)
+    data = fast_ytdlp_search(target, flat=True, timeout=10) if not link else None
+    if not isinstance(data, dict):
+        cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+        result = run_youtube(*options, "--dump-single-json", "--", target, timeout=12,
+                             cache_dir=cache_root / "Tiktok Studio" / "soundcloud-cache")
+        if result.returncode:
+            raise ValueError("SoundCloud không trả được bản thu phát được.")
+        data = json.loads(result.stdout)
     tracks = []
     for entry in [data] if link else data["entries"]:
         if not isinstance(entry, dict):
@@ -499,17 +507,37 @@ def soundcloud_results(query, *, link=False):
     return tracks
 
 
-def spotify_tracks(query, *, track_id=None):
-    client_id = os.environ.get("SPOTIFY_CLIENT_ID")
-    secret = os.environ.get("SPOTIFY_CLIENT_SECRET")
-    if not client_id or not secret:
-        raise ValueError("Spotify cần SPOTIFY_CLIENT_ID và SPOTIFY_CLIENT_SECRET.")
+def _spotify_access_token(client_id, secret):
+    import tempfile, time
+    token_file = Path(tempfile.gettempdir()) / "tiktok_spotify_token.json"
+    now = time.time()
+    try:
+        cached = json.loads(token_file.read_text(encoding="utf-8"))
+        if cached.get("client_id") == client_id and cached.get("expires_at", 0) > now + 30 and cached.get("token"):
+            return cached["token"]
+    except Exception:
+        pass
     basic = b64encode(f"{client_id}:{secret}".encode()).decode("ascii")
     auth = Request("https://accounts.spotify.com/api/token", data=b"grant_type=client_credentials",
                    headers={"Authorization": f"Basic {basic}",
                             "Content-Type": "application/x-www-form-urlencoded"})
     with urlopen(auth, timeout=5) as response:
-        token = json.load(response)["access_token"]
+        payload = json.load(response)
+    token = payload["access_token"]
+    expires_in = int(payload.get("expires_in") or 3600)
+    try:
+        token_file.write_text(json.dumps({"client_id": client_id, "token": token, "expires_at": now + expires_in}), encoding="utf-8")
+    except Exception:
+        pass
+    return token
+
+
+def spotify_tracks(query, *, track_id=None):
+    client_id = os.environ.get("SPOTIFY_CLIENT_ID")
+    secret = os.environ.get("SPOTIFY_CLIENT_SECRET")
+    if not client_id or not secret:
+        raise ValueError("Spotify cần SPOTIFY_CLIENT_ID và SPOTIFY_CLIENT_SECRET.")
+    token = _spotify_access_token(client_id, secret)
     endpoint = f"tracks/{track_id}?market=VN" if track_id else "search?" + urlencode(
         {"q": query, "type": "track", "limit": 10, "market": "VN"})
     request = Request(f"https://api.spotify.com/v1/{endpoint}", headers={"Authorization": f"Bearer {token}"})
@@ -519,9 +547,10 @@ def spotify_tracks(query, *, track_id=None):
     for item in [data] if track_id else data["tracks"]["items"]:
         artists = item.get("artists") or []
         identifier = item.get("id") or ""
+        isrc = (item.get("external_ids") or {}).get("isrc") or ""
         if artists and item.get("name") and re.fullmatch(r"[A-Za-z0-9]{22}", identifier):
             tracks.append({"title": item["name"][:300], "artist": artists[0]["name"][:300],
-                           "duration": item["duration_ms"] / 1000,
+                           "duration": item["duration_ms"] / 1000, "isrc": isrc,
                            "sourceUrl": f"https://open.spotify.com/track/{identifier}"})
     return tracks
 
@@ -545,7 +574,8 @@ def spotify_recording_matches(tracks, videos):
 
 def spotify_youtube_candidates(track, videos):
     entries = [{"id": item["youtubeId"], "title": item["videoTitle"],
-                "channel": item["artist"], "duration": item["duration"]} for item in videos]
+                "channel": item["artist"], "duration": item["duration"],
+                "_isrc": bool(item.get("_isrc"))} for item in videos]
     by_id = {item["youtubeId"]: item for item in videos}
     matches = recording_matches(entries, track["title"], track["artist"], 1, track["duration"], allow_music_video=False)
     if not matches:
@@ -572,37 +602,46 @@ def spotify_soundcloud_candidates(track, results):
 
 def spotify_link_candidates(track, collect):
     title, artist = track["title"], track["artist"]
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        released = pool.submit(youtube_results, released_audio_query(title, artist), timeout=12)
-        official = pool.submit(youtube_results, f"{artist} {title} official audio", timeout=12)
+    isrc = (track.get("isrc") or "").strip()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        isrc_job = pool.submit(youtube_results, f'"{isrc}"', timeout=10) if isrc else None
+        released = pool.submit(youtube_results, released_audio_query(title, artist), timeout=10)
+        official = pool.submit(youtube_results, f"{artist} {title} official audio", timeout=10)
         soundcloud = pool.submit(soundcloud_results, f"{title} {artist}")
-        videos = collect("youtube", released.result) + collect("youtube", official.result)
+        isrc_videos = [{**v, "_isrc": True} for v in collect("youtube", isrc_job.result)] if isrc_job else []
+        videos = isrc_videos + collect("youtube", released.result) + collect("youtube", official.result)
         youtube_matches = spotify_youtube_candidates(track, videos)
         soundcloud_matches = spotify_soundcloud_candidates(track, collect("soundcloud", soundcloud.result))
-    prioritized = youtube_matches[:1] + soundcloud_matches[:1] + youtube_matches[1:] + soundcloud_matches[1:]
+    prioritized = youtube_matches[:2] + soundcloud_matches[:1] + youtube_matches[2:] + soundcloud_matches[1:]
     return list({row["url"]: row for row in prioritized}.values())[:3]
 
 
 def relevant_music_tracks(tracks, query):
     words = set(normalized(query).split())
-    if not words:
-        return []
-    results = []
+    if not words or not tracks:
+        return tracks or []
+    exact = []
+    partial = []
+    rest = []
     for track in tracks:
-        label = normalized(f"{track['title']} {track['artist']}")
+        label = normalized(f"{track.get('videoTitle', '')} {track['title']} {track['artist']}")
         terms = set(label.split())
         missing = {word for word in words - terms
                    if not (re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", word) and word in label)}
         if not missing:
-            results.append(track)
-        elif len(missing) == 1:
-            word = next(iter(missing))
-            if len(word) >= 4 and any(
-                    abs(len(term) - len(word)) <= 1
-                    and SequenceMatcher(None, word, term).ratio() >= .8
-                    for term in terms):
-                results.append(track)
-    return results
+            exact.append(track)
+        elif len(missing) == 1 and len(next(iter(missing))) >= 4 and any(
+                abs(len(term) - len(next(iter(missing)))) <= 1
+                and SequenceMatcher(None, next(iter(missing)), term).ratio() >= .8
+                for term in terms):
+            exact.append(track)
+        elif len(words) - len(missing) > 0:
+            partial.append((len(words) - len(missing), track))
+        else:
+            rest.append(track)
+    partial_sorted = [t for _, t in sorted(partial, key=lambda item: -item[0])]
+    combined = exact + partial_sorted
+    return combined if combined else rest[:6]
 
 
 def music_search(query):
@@ -691,8 +730,11 @@ def find_recording(title, artist, end, folder, duration=None, *, skip=(), allow_
                released_audio_query(clean_title, primary_artist))
 
     def youtube_entries(query):
+        data = fast_ytdlp_search(f"ytsearch12:{query}", flat=True, timeout=10)
+        if isinstance(data, dict) and isinstance(data.get("entries"), list):
+            return data["entries"]
         search = run_youtube("--flat-playlist", "--dump-single-json", "--",
-                             f"ytsearch15:{query}", timeout=12)
+                             f"ytsearch12:{query}", timeout=12)
         if search.returncode:
             raise ValueError("YouTube search failed")
         entries = json.loads(search.stdout)["entries"]
@@ -983,14 +1025,8 @@ def youtube_song_credit(video_id):
 
 
 def fetch_lrclib_lines(title, artist, duration, video_id=None, *, match_duration=False):
-    lookup_title = title
-    if video_id:
-        lookup_title = re.sub(r"\s*[\[(](?:official )?(?:audio|lyrics?(?: video)?|visualizer)[\])]\s*$",
-                              "", lookup_title, flags=re.I)
-        lookup_title = re.sub(r"\s*\((?:feat\.?|ft\.?)\s+[^)]+\)\s*$", "", lookup_title, flags=re.I)
-        prefix = artist + " - "
-        if lookup_title.casefold().startswith(prefix.casefold()):
-            lookup_title = lookup_title[len(prefix):]
+    lookup_title = clean_recording_title(title, artist)
+    lookup_title = re.sub(r"\s*\((?:feat\.?|ft\.?)\s+[^)]+\)\s*$", "", lookup_title, flags=re.I).strip() or title
     tracks = lookup("https://lrclib.net/api/search",
                     {"track_name": lookup_title, "artist_name": artist}) or []
     if video_id and not tracks:
@@ -1002,7 +1038,7 @@ def fetch_lrclib_lines(title, artist, duration, video_id=None, *, match_duration
                and normalized(track["trackName"]) == normalized(lookup_title)
                and normalized(track["artistName"]).replace(" ", "") == artist_key
                and (not (video_id or match_duration) or not duration
-                    or abs((track.get("duration") or 0) - duration) <= 3)]
+                    or abs((track.get("duration") or 0) - duration) <= 8)]
     track = min(matches, key=lambda item: abs((item.get("duration") or 0) - (duration or 0)), default={})
     if not track and video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         credit = youtube_song_credit(video_id)
@@ -1018,7 +1054,7 @@ def fetch_lrclib_lines(title, artist, duration, video_id=None, *, match_duration
             matches = [item for item in options if item.get("syncedLyrics")
                        and normalized(item["trackName"]) in titles
                        and normalized(item["artistName"]).replace(" ", "") == artist_key
-                       and (not duration or abs((item.get("duration") or 0) - duration) <= 3)]
+                       and (not duration or abs((item.get("duration") or 0) - duration) <= 8)]
             track = min(matches, key=lambda item: abs(item["duration"] - (duration or 0)), default={})
             if track:
                 title, artist = track["trackName"], track["artistName"]
@@ -1044,16 +1080,16 @@ def preview_segment(request):
         title, artist, duration, video_id, match_duration=bool(recording_url))
     caption_language = ""
     if video_id:
+        title = clean_recording_title(title, artist)
         lines = [line for line in lines if line["time"] < duration]
         if not any(line["text"] for line in lines):
             lines = []
-        if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        if not lines and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
             with TemporaryDirectory() as temp:
-                rows, language = youtube_subtitle_rows(video_id, Path(temp), prefer_english=bool(lines))
+                rows, language = youtube_subtitle_rows(video_id, Path(temp), prefer_english=False)
             timed_lines = caption_lines(rows, 0, duration)
-            reference = {normalized(line["text"]) for line in lines if line["text"]}
             video_lyrics = {normalized(line["text"]) for line in timed_lines if line["text"]}
-            if video_lyrics and (not reference or len(reference & video_lyrics) >= max(3, len(reference) // 2)):
+            if video_lyrics:
                 lines = timed_lines
                 caption_language = language.split("-")[0].lower()
                 source = f"https://www.youtube.com/watch?v={video_id}"
@@ -1119,7 +1155,7 @@ def resolve_recording(request):
             duration = request.get("duration")
             duration = duration if isinstance(duration, (int, float)) and 1 <= duration <= 86400 else None
             audio, key = find_recording(title, artist, request.get("end") or 1, folder, duration,
-                                        allow_music_video=not (request.get("sourceUrl") or request.get("lookupUrl")))
+                                        allow_music_video=True)
             candidate = resolved_recording_track(key, audio, title, artist)
             audio.replace(cached)
         return {"track": candidate, "path": str(cached)}
@@ -1138,7 +1174,7 @@ def resolve_recording(request):
                     audio = download_youtube_recording(track["youtubeId"], Path(temp), timeout=24)
                 else:
                     continue
-                if abs(probe_audio({"audio": audio})["duration"] - duration) > 2:
+                if abs(probe_audio({"audio": audio})["duration"] - duration) > 10:
                     continue
                 audio.replace(cached)
                 return {"track": track, "path": str(cached)}
@@ -1183,7 +1219,7 @@ def resolve_spotify_request_recording(request, folder, cached):
                     audio = download_youtube_recording(candidate["youtubeId"], Path(temp), timeout=24)
                 else:
                     continue
-                if abs(probe_audio({"audio": audio})["duration"] - expected) > 2:
+                if abs(probe_audio({"audio": audio})["duration"] - expected) > 10:
                     continue
                 audio.replace(cached)
                 request.update({"recordingUrl": candidate.get("url") if candidate.get("audioSource") == "soundcloud" else "", "youtubeId": candidate.get("youtubeId") or "", "recordingResolved": True})
@@ -1194,7 +1230,7 @@ def resolve_spotify_request_recording(request, folder, cached):
     artist = tracks[0]["artist"]
     try:
         audio, key = find_recording(title, artist, request.get("end") or 1, folder, expected,
-                                    allow_music_video=False)
+                                    allow_music_video=True)
         candidate = resolved_recording_track(key, audio, title, artist, source_url)
         audio.replace(cached)
         request.update(youtubeId=candidate["youtubeId"],
@@ -1288,12 +1324,9 @@ def preview_audio(request, filename="preview.wav"):
     clip = folder / filename
     length = end - start
     output_length = length / speed
-    fade_out_start = max(0.0, output_length - 0.12)
-    af = f"afade=t=in:d=0.025,afade=t=out:st={fade_out_start:.3f}:d=0.12"
-    if abs(speed - 1.0) > 1e-6:
-        af = f"atempo={speed:.3f},{af}"
+    af_args = ["-af", f"atempo={speed:.3f}"] if abs(speed - 1.0) > 1e-6 else []
     ffmpeg(*options, "-ss", start, "-t", length, "-i", audio,
-           "-af", af,
+           *af_args,
            "-map", "0:a:0", "-ac", 2, "-ar", 48000, "-c:a", "pcm_s16le", clip)
     with wave.open(str(clip), "rb") as wav:
         frame_count = wav.getnframes()

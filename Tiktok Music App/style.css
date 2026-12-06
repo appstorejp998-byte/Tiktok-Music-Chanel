@@ -959,3 +959,19 @@ progress { width: min(100%, 440px); accent-color: var(--cyan); }
   .lyric-row { grid-template-columns: 1fr; }
   .timing { grid-template-columns: 1fr; }
 }
+
+
+/* === Tiktok Music UI/UX Polish === */
+.section-top-actions { display: flex; align-items: center; gap: 8px; }
+.queue-pill { border-color: rgba(167, 139, 250, 0.55); background: rgba(124, 58, 237, 0.2); color: #ede9fe; font-weight: 600; }
+.tiktok-preview-actions { gap: 3.4cqi; }
+.tiktok-preview-actions span { display: flex; align-items: center; justify-content: center; width: 9cqi; height: 9cqi; border-radius: 999px; background: rgba(0, 0, 0, 0.28); color: #fff; filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55)); }
+.tiktok-preview-actions svg { width: 5.5cqi; height: 5.5cqi; display: block; }
+.style-accordion { margin-top: 10px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; background: rgba(255, 255, 255, 0.03); padding: 8px 12px; }
+.style-accordion-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; font-size: 13px; color: var(--text); list-style: none; user-select: none; }
+.style-accordion-summary::-webkit-details-marker { display: none; }
+.style-accordion-summary > span::before { content: "▸ "; color: var(--accent, #a78bfa); }
+.style-accordion[open] .style-accordion-summary > span::before { content: "▾ "; }
+.style-accordion .style-options { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.lyric-row .line-tools { opacity: 0.22; transition: opacity 0.15s ease; }
+.lyric-row:hover .line-tools, .lyric-row.selected .line-tools, .lyric-row.active .line-tools, .lyric-row:focus-within .line-tools { opacity: 1; }

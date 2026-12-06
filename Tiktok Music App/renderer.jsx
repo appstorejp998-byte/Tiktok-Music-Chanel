@@ -137,10 +137,24 @@ function DiscoveryPanel({ source, songs, market, onMarket, expanded, onExpand, b
   </section>;
 }
 
+function cleanSongTitle(title, artist = '') {
+  let text = String(title || '').trim();
+  const suffixRe = /\s*(?:[\[(]|\s[|–—-]\s)(?:official\s+)?(?:audio|lyrics?(?:\s+video)?|visualizer|music\s+video|mv|video|hd|4k|hq|remastered)[\])]?\s*$/i;
+  while (suffixRe.test(text)) text = text.replace(suffixRe, '').trim();
+  if (artist && text.includes(' - ')) {
+    const idx = text.indexOf(' - ');
+    const left = text.slice(0, idx).trim().toLowerCase();
+    const artistLower = String(artist).trim().toLowerCase();
+    const primaryLower = artistLower.split(',')[0].trim();
+    if (left && (left === artistLower || left === primaryLower)) text = text.slice(idx + 3).trim();
+  }
+  return text || String(title || '').trim();
+}
 function makeTikTokCaption(title, artist) {
+  const shortTitle = cleanSongTitle(title, artist);
   const clean = value => (value || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, c => c === 'đ' ? 'd' : 'D').replace(/[^\p{L}\p{N}]/gu, '');
-  const tags = [...new Set([clean(title), clean(artist), 'nhac'].filter(Boolean))];
-  return [ [title, artist].filter(Boolean).join(' - '), tags.map(tag => '#' + tag).join(' ') ].filter(Boolean).join('\n');
+  const tags = [...new Set([clean(shortTitle), clean(artist), 'nhac'].filter(Boolean))];
+  return [ [shortTitle, artist].filter(Boolean).join(' - '), tags.map(tag => '#' + tag).join(' ') ].filter(Boolean).join('\n');
 }
 const steps = ['Tìm bài hát', 'Chỉnh sửa video', 'Xuất video'];
 const themes = [
@@ -672,7 +686,7 @@ function App() {
       resetRangeMode();
       setTrack(song);
       setCustomLines(makeLines(data.lines, nextLineId));
-      setDisplayTitle(data.title || '');
+      setDisplayTitle(cleanSongTitle(data.title || '', data.artist || ''));
       setEditedTikTokCaption(null);
       setDisplayArtist(data.artist || '');
       setLyricOffset(0);
@@ -689,7 +703,7 @@ function App() {
       navigate(1);
       if (data.savedPreview) {
         setPlaying(null);
-
+        setClip(data.savedPreview);
       }
     });
   }
@@ -1115,6 +1129,8 @@ function App() {
           duration: segment.duration,
           youtubeId: segment.youtubeId,
           recordingUrl: segment.recordingUrl,
+          sourceUrl: segment.sourceUrl || track?.sourceUrl,
+          lookupUrl: segment.lookupUrl || track?.lookupUrl,
           originalVietnamese: segment.originalVietnamese
         }
       })
@@ -1178,14 +1194,24 @@ function App() {
     if (!queue.length) return;
     const items = [...queue];
     act(`Đang xuất hàng đợi (1/${items.length}): ${items[0].title}…`, async () => {
+      const failed = [];
+      let succeeded = 0;
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         setStatus(`Đang xuất hàng đợi (${i + 1}/${items.length}): ${item.title}…`);
-        await api.export(item.start, item.end, {}, 0, item.options);
-        setQueue(prev => prev.filter(q => q.id !== item.id));
-        setLibrary(await api.library());
+        try {
+          await api.export(item.start, item.end, {}, 0, item.options);
+          succeeded++;
+          setQueue(prev => prev.filter(q => q.id !== item.id));
+          setLibrary(await api.library());
+        } catch (err) {
+          failed.push(item.title);
+          console.error('[queue] failed:', item.title, err);
+        }
       }
-      setStatus(`Đã xuất xong toàn bộ ${items.length} video trong hàng đợi.`);
+      setStatus(failed.length
+        ? `Đã xuất ${succeeded}/${items.length} video. Lỗi (${failed.length}): ${failed.join(', ')}.`
+        : `Đã xuất xong toàn bộ ${items.length} video trong hàng đợi.`);
     });
   }
 
@@ -1568,7 +1594,12 @@ function App() {
       </nav>
       <div className="section-top">
         <h1 tabIndex={-1} ref={heading}>{libraryView ? 'Video đã xuất' : step === 0 ? searched ? 'Kết quả tìm kiếm' : 'Khám phá bài hát' : steps[step]}</h1>
-        {libraryView && <button className="action" type="button" disabled={busy} onClick={() => act('', api.openOutputFolder)}>Mở thư mục video</button>}
+        <div className="section-top-actions">
+          {queue.length > 0 && <button className="action mini queue-pill" type="button" disabled={busy}
+            onClick={() => { if (step === 1 && !libraryView) document.querySelector('.queue-box')?.scrollIntoView({ behavior: 'smooth' }); else runQueue(); }}>
+            Hàng đợi ({queue.length})</button>}
+          {libraryView && <button className="action" type="button" disabled={busy} onClick={() => act('', api.openOutputFolder)}>Mở thư mục video</button>}
+        </div>
       </div>
       {!libraryView && step === 0 && <>
         {!searched && <div className="chart-filters">
@@ -1670,7 +1701,12 @@ function App() {
             </figcaption>}
             {showTikTokPreview && <div className="tiktok-preview" aria-label="Mô phỏng giao diện TikTok">
               <div className="tiktok-preview-caption">{tiktokCaption}</div>
-              <div className="tiktok-preview-actions" aria-hidden="true"><span>?</span><span>?</span><span>?</span><span>?</span></div>
+              <div className="tiktok-preview-actions" aria-hidden="true">
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></span>
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4l4 3 4-3h4a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg></span>
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg></span>
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></svg></span>
+              </div>
             </div>}
           </figure>
           <label className="check tiktok-preview-toggle"><input type="checkbox" checked={showTikTokPreview}
@@ -1689,7 +1725,7 @@ function App() {
               onClick={() => { setBackgroundImage(''); setBackgroundPreviewUrl(''); }}>Bỏ ảnh</button>}
           </div>
         </div>
-        <section className="subtitle-editor"><h2>{displayTitle || segment.title}</h2><p className="secondary">{displayArtist || segment.artist} · {formatTime(Number(start))} → {formatTime(Number(end))}</p>
+        <section className="subtitle-editor"><h2>{displayTitle || segment.title}</h2><p className="secondary">{displayArtist || segment.artist} · {formatTime(Number(start))} → {formatTime(Number(end))} · Space: Phát/Dừng · M: Gán mốc</p>
           <div className="track-wave">
             <strong>Nghe đoạn đã chọn</strong>
             {clip && <audio ref={player} preload="metadata" src={clip.url}
@@ -1740,40 +1776,45 @@ function App() {
             <button className="action mini" type="button" disabled={busy} title="Khôi phục tên bài và ca sĩ ban đầu"
               onClick={() => { setDisplayTitle(segment.title || ''); setDisplayArtist(segment.artist || ''); }}>Khôi phục tên ban đầu</button>
           </div>
-          <div className="style-options">
-            <div className="subtitle-options-row">
-            {!originalVietnamese && <div className="option-group">
-              <span className="secondary">Kiểu chữ:</span>
-              {subtitleModes.map(([id, label]) => <button key={id} type="button" disabled={busy}
-                className={'action mini' + (subtitleMode === id ? ' active-pill' : '')}
-                onClick={() => setSubtitleMode(id)}>{label}</button>)}
-            </div>}
-            <label>Cỡ chữ
-              <select value={fontSize} disabled={busy} onChange={event => setFontSize(Number(event.target.value))}>
-                {[...new Set([...fontSizes, fontSize])].sort((a, b) => a - b).map(size =>
-                  <option value={size} key={size}>{size} px</option>)}
-              </select>
-            </label>
-            <label>Phông chữ
-              <select value={fontFamily} disabled={busy} onChange={event => setFontFamily(event.target.value)}>
-                {fontFamilies.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
-            </label>
+          <details className="style-accordion">
+            <summary className="style-accordion-summary">
+              <span>Giao diện chữ: {(subtitleModes.find(([id]) => id === subtitleMode)?.[1] || 'Song ngữ')} · {fontSize}px · {(fontFamilies.find(([id]) => id === fontFamily)?.[1] || 'Segoe UI')} · {(subtitlePositions.find(([id]) => id === subtitlePosition)?.[1] || 'Dưới')}</span>
+              <button className="action mini" type="button" disabled={busy} onClick={e => { e.preventDefault(); e.stopPropagation(); saveChannelDefaults(); }}>Lưu mặc định kênh</button>
+            </summary>
+            <div className="style-options">
+              <div className="subtitle-options-row">
+              {!originalVietnamese && <div className="option-group">
+                <span className="secondary">Kiểu chữ:</span>
+                {subtitleModes.map(([id, label]) => <button key={id} type="button" disabled={busy}
+                  className={'action mini' + (subtitleMode === id ? ' active-pill' : '')}
+                  onClick={() => setSubtitleMode(id)}>{label}</button>)}
+              </div>}
+              <label>Cỡ chữ
+                <select value={fontSize} disabled={busy} onChange={event => setFontSize(Number(event.target.value))}>
+                  {[...new Set([...fontSizes, fontSize])].sort((a, b) => a - b).map(size =>
+                    <option value={size} key={size}>{size} px</option>)}
+                </select>
+              </label>
+              <label>Phông chữ
+                <select value={fontFamily} disabled={busy} onChange={event => setFontFamily(event.target.value)}>
+                  {fontFamilies.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </label>
+              </div>
+              <div className="subtitle-options-row">
+              <div className="option-group">
+                <span className="secondary">Vị trí chữ:</span>
+                {subtitlePositions.map(([id, label]) => <button key={id} type="button" disabled={busy}
+                  className={'action mini' + (subtitlePosition === id ? ' active-pill' : '')}
+                  onClick={() => setSubtitlePosition(id)}>{label}</button>)}
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={showSubtitleProgress} onChange={changeSubtitleProgress} />
+                Thanh tiến độ phụ đề
+              </label>
+              </div>
             </div>
-            <div className="subtitle-options-row">
-            <div className="option-group">
-              <span className="secondary">Vị trí chữ:</span>
-              {subtitlePositions.map(([id, label]) => <button key={id} type="button" disabled={busy}
-                className={'action mini' + (subtitlePosition === id ? ' active-pill' : '')}
-                onClick={() => setSubtitlePosition(id)}>{label}</button>)}
-            </div>
-            <label className="check">
-              <input type="checkbox" checked={showSubtitleProgress} onChange={changeSubtitleProgress} />
-              Thanh tiến độ phụ đề
-            </label>
-            <button className="action mini" type="button" disabled={busy} onClick={saveChannelDefaults}>Lưu làm mặc định</button>
-            </div>
-          </div>
+          </details>
           <div className="lyrics-top">
             <h3>Phụ đề</h3>
             <button className="action mini" type="button" disabled={busy || !lineUndo.length}
@@ -1905,7 +1946,6 @@ function App() {
               onChange={e => setSaveSrt(e.target.checked)} /> Lưu kèm tệp phụ đề (.srt)</label>
           </div>
           <div className="controls">
-            <button className="action" disabled={busy} onClick={() => { clearClip(); navigate(0); }}>Quay lại chọn bài</button>
             <SettingTip text="Lưu đoạn và thiết lập vào hàng đợi để xuất sau.">{id =>
               <button className="action" aria-describedby={id} disabled={exportBlocked} onClick={enqueueExport}>Đưa vào hàng đợi</button>}
             </SettingTip>

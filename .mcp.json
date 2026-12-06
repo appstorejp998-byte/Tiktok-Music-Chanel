@@ -1,0 +1,48 @@
+{
+  "mcpServers": {
+    "AgentsRoom-Browser": {
+      "url": "http://127.0.0.1:51690/mcp/browser?AR_BROWSER_PROJECT_ID=proj-1796519189544-vyjnd6",
+      "type": "http",
+      "headers": {
+        "Authorization": "Bearer ${AGENTSROOM_MCP_SESSION}"
+      }
+    },
+    "AgentsRoom-Chrome": {
+      "url": "http://127.0.0.1:51690/mcp/chrome?AR_BROWSER_PROJECT_ID=proj-1796519189544-vyjnd6",
+      "type": "http",
+      "headers": {
+        "Authorization": "Bearer ${AGENTSROOM_MCP_SESSION}"
+      }
+    },
+    "AgentsRoom-Apps": {
+      "url": "http://127.0.0.1:51690/mcp/apps?AR_BROWSER_PROJECT_ID=proj-1796519189544-vyjnd6",
+      "type": "http",
+      "headers": {
+        "Authorization": "Bearer ${AGENTSROOM_MCP_SESSION}"
+      }
+    },
+    "AgentsRoom-MCP": {
+      "url": "http://127.0.0.1:51690/mcp/app?AR_PROJECT_ID=proj-1796519189544-vyjnd6&AR_PROJECT_PATH=D%3A%5CCreation%5CTiktok%5CTiktok+Music+Chanel",
+      "type": "http",
+      "headers": {
+        "Authorization": "Bearer ${AGENTSROOM_MCP_SESSION}"
+      },
+      "timeout": 3600000
+    },
+    "AgentsRoom-Test-Runner": {
+      "url": "http://127.0.0.1:51690/mcp/test-runner?AR_BROWSER_PROJECT_ID=proj-1796519189544-vyjnd6&AR_PROJECT_PATH=D%3A%5CCreation%5CTiktok%5CTiktok+Music+Chanel",
+      "type": "http",
+      "headers": {
+        "Authorization": "Bearer ${AGENTSROOM_MCP_SESSION}"
+      },
+      "timeout": 3600000
+    },
+    "AgentsRoom-QA-Tester": {
+      "url": "http://127.0.0.1:51690/mcp/qa-tester?AR_BROWSER_PROJECT_ID=proj-1796519189544-vyjnd6",
+      "type": "http",
+      "headers": {
+        "Authorization": "Bearer ${AGENTSROOM_MCP_SESSION}"
+      }
+    }
+  }
+}

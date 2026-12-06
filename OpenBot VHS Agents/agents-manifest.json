@@ -1,0 +1,62 @@
+{
+  "schema_version": "openbot-agent-bundle-1",
+  "source_reference": {
+    "name": "dr eggbot v2",
+    "url": "https://openbot.run/marketplace/agents/openbot-curated-agent-dr-eggbot-v2",
+    "note": "Marketplace page was not directly fetchable in this session; use this manifest as a neutral import/reference format."
+  },
+  "project": {
+    "name": "VHS Glass / VHS Studio - TikTok Music",
+    "root": "D:\\Creation\\Tiktok\\Tiktok Music Chanel"
+  },
+  "agents": [
+    {
+      "id": "vhs-music-lead",
+      "name": "VHS Music Lead",
+      "file": "VHS Music Lead.md",
+      "description": "Điều phối yêu cầu, phân việc cho Feature Designer, UI Dev, Engine Dev và QA Tester.",
+      "allowed_paths": ["D:\\Creation\\Tiktok\\Tiktok Music Chanel"],
+      "handoffs": ["vhs-feature-designer", "vhs-ui-dev", "vhs-engine-dev", "vhs-qa-tester"]
+    },
+    {
+      "id": "vhs-feature-designer",
+      "name": "VHS Feature Designer",
+      "file": "VHS Feature Designer.md",
+      "description": "Đề xuất tính năng và cải tiến luồng dùng, không viết code.",
+      "allowed_paths": ["D:\\Creation\\Tiktok\\Tiktok Music Chanel"],
+      "handoffs": ["vhs-music-lead"]
+    },
+    {
+      "id": "vhs-ui-dev",
+      "name": "VHS UI Dev",
+      "file": "VHS UI Dev.md",
+      "description": "Sửa giao diện Electron/React/HTML/CSS của VHS Glass App.",
+      "allowed_paths": ["D:\\Creation\\Tiktok\\Tiktok Music Chanel\\VHS Glass App", "D:\\Creation\\Tiktok\\Tiktok Music Chanel\\VHS Glass", "D:\\Creation\\Tiktok\\Tiktok Music Chanel\\Video VHS"],
+      "handoffs": ["vhs-qa-tester", "vhs-music-lead"]
+    },
+    {
+      "id": "vhs-engine-dev",
+      "name": "VHS Engine Dev",
+      "file": "VHS Engine Dev.md",
+      "description": "Sửa lõi Python xử lý nhạc, lời, dịch và render VHS MP4.",
+      "allowed_paths": ["D:\\Creation\\Tiktok\\Tiktok Music Chanel\\VHS Studio files"],
+      "handoffs": ["vhs-qa-tester", "vhs-music-lead"]
+    },
+    {
+      "id": "vhs-qa-tester",
+      "name": "VHS QA Tester",
+      "file": "VHS QA Tester.md",
+      "description": "Kiểm thử thực tế app và video đầu ra, chốt ĐẠT/LỖI.",
+      "allowed_paths": ["D:\\Creation\\Tiktok\\Tiktok Music Chanel\\VHS Glass App", "D:\\Creation\\Tiktok\\Tiktok Music Chanel\\Video VHS"],
+      "handoffs": ["vhs-music-lead"]
+    },
+    {
+      "id": "dr-eggbot-vhs-agent-factory",
+      "name": "Dr Eggbot VHS Agent Factory",
+      "file": "Dr Eggbot VHS Agent Factory.md",
+      "description": "Phỏng vấn và thiết kế thêm agent một nhiệm vụ cho dự án VHS.",
+      "allowed_paths": ["D:\\Creation\\Tiktok\\Tiktok Music Chanel\\OpenBot VHS Agents"],
+      "handoffs": ["vhs-music-lead"]
+    }
+  ]
+}

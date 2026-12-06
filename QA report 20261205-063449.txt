@@ -1,0 +1,17 @@
+﻿VHS Windows QA - 12/05/2026 06:34:49
+PASS | Project folders | 
+PASS | Node.js | v24.20.0
+PASS | npm | 11.19.0
+PASS | Python | Python 3.15.0
+PASS | ffprobe | ffprobe version 9.1-full_build-www.gyan.dev Copyright (c) 2007-2026 the FFmpeg developers
+PASS | npm ci | 
+PASS | Electron renderer build | 
+PASS | main.cjs syntax | 
+PASS | renderer.js syntax | 
+PASS | Python AST | 
+PASS | MP4 outputs exist | 4 file(s)
+PASS | MP4 metadata: Avicii - Waiting For Love - Avicii - VHS - co nhac.mp4 | codec_name=h264 width=1080 height=1920 r_frame_rate=30/1 duration=32.440000
+PASS | MP4 metadata: Avicii - Waiting For Love - Avicii - VHS.mp4 | codec_name=h264 width=1080 height=1920 r_frame_rate=30/1 duration=32.433333
+PASS | MP4 metadata: Stronger (What Doesn't Kill You) - Kelly Clarkson - VHS - co nhac.mp4 | codec_name=h264 width=1080 height=1920 r_frame_rate=30/1 duration=34.870000
+PASS | MP4 metadata: Stronger (What Doesn't Kill You) - Kelly Clarkson - VHS.mp4 | codec_name=h264 width=1080 height=1920 r_frame_rate=30/1 duration=34.866667
+PASS | Electron launch | Window started; perform manual checklist

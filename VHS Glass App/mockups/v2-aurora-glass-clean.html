@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VHS Glass v2 — Mẫu B: Aurora Glass Clean</title>
+<style>
+  :root {
+    --bg: #0c1116;
+    --glass: rgba(20, 27, 34, 0.78);
+    --card: rgba(29, 39, 49, 0.76);
+    --border: rgba(186, 230, 253, 0.18);
+    --text: #f3f7fa;
+    --muted: #9eb3c4;
+    --mint: #5eead4;
+    --gold: #fcd34d;
+    --rose: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--text);
+    font-family: Inter, "Segoe UI", system-ui, sans-serif;
+    background:
+      radial-gradient(circle at 14% 12%, rgba(94, 234, 212, 0.16), transparent 38%),
+      radial-gradient(circle at 86% 84%, rgba(252, 211, 77, 0.13), transparent 42%),
+      #0c1116;
+    padding: 18px;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .wrap { max-width: 1360px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .panel {
+    background: var(--glass); backdrop-filter: blur(24px);
+    border: 1px solid var(--border); border-radius: 22px; padding: 18px 22px;
+  }
+  .header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .tabs { display: flex; gap: 6px; background: rgba(255,255,255,.04); padding: 4px; border-radius: 12px; }
+  .tab { border: 0; background: transparent; color: var(--muted); padding: 7px 14px; border-radius: 9px; font-size: 13px; font-weight: 600; }
+  .tab.active { background: rgba(94,234,212,.18); color: var(--mint); }
+  .btn { padding: 8px 13px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,.05); font-size: 13px; }
+  .btn:hover { background: rgba(255,255,255,.12); }
+  .btn.primary { background: linear-gradient(135deg, var(--mint), #38bdf8); color: #07191d; font-weight: 700; border-color: transparent; }
+  .btn.active-pill { background: var(--mint); color: #07191d; font-weight: 700; border-color: transparent; }
+  .btn.danger { border-color: rgba(251,113,133,.5); color: #fda4af; }
+  .btn.mini { padding: 4px 9px; font-size: 12px; border-radius: 8px; }
+  .hide { display: none; }
+  .grid3 { display: grid; grid-template-columns: 220px minmax(0, 1fr) 260px; gap: 14px; margin-top: 14px; align-items: start; }
+  .box { background: var(--card); border: 1px solid rgba(255,255,255,.08); border-radius: 16px; padding: 14px; min-width: 0; }
+  .poster { aspect-ratio: 9/16; border-radius: 14px; position: relative; overflow: hidden; background: linear-gradient(160deg, #132a36, #1f3b4d 50%, #0d1621); border: 1px solid rgba(94,234,212,.35); }
+  .poster-cap { position: absolute; left: 12px; right: 12px; bottom: 16%; text-align: center; text-shadow: 0 2px 6px #000; }
+  .poster-cap .vi { color: var(--mint); font-weight: 600; margin-top: 4px; }
+  .sweep { height: 2px; width: 60%; margin: 6px auto 0; background: linear-gradient(90deg, var(--mint), var(--gold)); }
+  .swatches { display: flex; gap: 6px; margin-top: 10px; align-items: center; }
+  .sw { width: 24px; height: 24px; border-radius: 7px; border: 2px solid transparent; }
+  .sw.on { border-color: #fff; }
+  .wave-sticky { position: sticky; top: 8px; background: #141d25; border: 1px solid var(--border); border-radius: 13px; padding: 10px; z-index: 4; }
+  .bars { display: flex; gap: 3px; height: 42px; align-items: center; cursor: pointer; }
+  .bars div { flex: 1; border-radius: 3px; background: rgba(255,255,255,.2); }
+  .bars div.on { background: var(--mint); }
+  .lrow { display: grid; grid-template-columns: 76px 1fr 1fr; gap: 8px; padding: 9px; border-radius: 10px; background: rgba(255,255,255,.03); margin-top: 8px; }
+  .lrow textarea { width: 100%; background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 6px; font-size: 12.5px; }
+  .lrow textarea.long { border-color: var(--gold); }
+  @media (max-width: 980px) { .grid3 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="panel header">
+    <strong style="font-size:16px;">VHS Glass <span style="color:var(--mint);font-size:12px;">Aurora Clean</span></strong>
+    <div class="tabs">
+      <button class="tab" onclick="show('s1', this)">1. Tìm / Mở nhạc</button>
+      <button class="tab active" onclick="show('s2', this)">2. Chỉnh đoạn &amp; Lời</button>
+      <button class="tab" onclick="show('lib', this)">3. Video đã xuất</button>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn mini">Gemini</button>
+      <button class="btn mini">Cache</button>
+    </div>
+  </section>
+
+  <section id="s1" class="panel hide">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <input style="flex:1;padding:10px 14px;border-radius:12px;background:var(--card);border:1px solid var(--border);" placeholder="Tìm bài hát hoặc dán link YouTube...">
+      <button class="btn">Tìm YouTube</button>
+      <button class="btn primary" onclick="show('s2', document.querySelectorAll('.tab')[1])">Mở tệp nhạc…</button>
+    </div>
+    <p style="font-size:13px;color:var(--muted);margin-top:12px;">Video gần đây: Waiting For Love - Avicii · <button class="btn mini">Xem thử</button> <button class="btn mini" onclick="show('s2', document.querySelectorAll('.tab')[1])">Sửa lại</button></p>
+  </section>
+
+  <section id="s2" class="panel">
+    <div class="grid3">
+      <div class="box" style="padding:10px;">
+        <div class="poster" id="aposter">
+          <div style="position:absolute;top:12px;left:12px;right:12px;text-align:center;"><strong style="font-size:13px;">Starboy</strong><div style="font-size:11px;color:var(--muted);">The Weeknd</div></div>
+          <div class="poster-cap" id="acap">
+            <div style="font-size:13px;" id="aorig">Look what you've done</div>
+            <div class="vi">Nhìn xem em đã làm gì này</div>
+            <div class="sweep"></div>
+          </div>
+        </div>
+        <div class="swatches">
+          <button class="sw on" style="background:#1f3b4d;" title="Cổ điển"></button>
+          <button class="sw" style="background:#5a2868;" title="Tím hoài niệm"></button>
+          <button class="sw" style="background:#13214a;" title="Đêm Neon"></button>
+          <button class="sw" style="background:#5c3720;" title="Băng từ ấm"></button>
+          <button class="btn mini" style="margin-left:auto;">Ảnh riêng…</button>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="wave-sticky">
+          <div class="bars" id="abars"></div>
+          <div style="font-size:11px;color:var(--muted);margin-top:6px;">Phím tắt: Space Phát/Dừng · ←/→ Tua 1s · M Gán mốc</div>
+        </div>
+        <div style="display:flex;gap:6px;margin:10px 0;">
+          <button class="btn mini active-pill" onclick="sub('l', this)">Lời &amp; Nhịp</button>
+          <button class="btn mini" onclick="sub('f', this)">Chữ &amp; Giao diện</button>
+          <button class="btn mini" style="margin-left:auto;">Dán cả bài…</button>
+          <button class="btn mini primary">+ Thêm câu</button>
+        </div>
+        <div id="sub-l">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+            <button class="btn mini">-0.5s</button><span style="font-size:12px;color:var(--mint);align-self:center;">Lệch: 0s</span><button class="btn mini">+0.5s</button>
+            <button class="btn mini">Dịch</button><button class="btn mini">anh ↔ em</button>
+          </div>
+          <div class="lrow">
+            <div><strong style="font-size:12px;color:var(--mint);">1:09</strong><div style="display:flex;gap:2px;margin-top:4px;"><button class="btn mini">-0.2</button><button class="btn mini">⏱</button></div></div>
+            <textarea rows="2">Look what you've done</textarea>
+            <textarea rows="2">Nhìn xem em đã làm gì này</textarea>
+          </div>
+          <div class="lrow">
+            <div><strong style="font-size:12px;color:var(--muted);">1:12</strong></div>
+            <div><textarea rows="2" class="long">I'm a motherfuckin' starboy running through the city</textarea><div style="font-size:11px;color:var(--gold);margin-top:3px;">Quá dài · <button class="btn mini">Tách đôi</button></div></div>
+            <textarea rows="2">Anh là chàng trai tỏa sáng</textarea>
+          </div>
+        </div>
+        <div id="sub-f" class="hide">
+          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;">
+            <label style="font-size:12px;">Tên bài<input style="width:100%;margin-top:4px;padding:7px;border-radius:8px;background:rgba(0,0,0,.35);border:1px solid var(--border);" value="Starboy"></label>
+            <label style="font-size:12px;">Ca sĩ<input style="width:100%;margin-top:4px;padding:7px;border-radius:8px;background:rgba(0,0,0,.35);border:1px solid var(--border);" value="The Weeknd"></label>
+            <button class="btn mini">Khôi phục</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+            <span style="font-size:12px;color:var(--muted);">Kiểu chữ:</span><button class="btn mini active-pill">Song ngữ</button><button class="btn mini">Chỉ tiếng Việt</button>
+            <span style="font-size:12px;color:var(--muted);">Cỡ chữ:</span><button class="btn mini">Nhỏ</button><button class="btn mini active-pill">Vừa</button><button class="btn mini">Lớn</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
+            <span style="font-size:12px;color:var(--muted);">Vị trí:</span><button class="btn mini active-pill">Dưới</button><button class="btn mini">Giữa</button><button class="btn mini">Cao tránh nút TikTok</button>
+          </div>
+          <button class="btn primary" style="margin-top:12px;">Lưu làm mặc định</button>
+        </div>
+      </div>
+
+      <div class="box" style="display:flex;flex-direction:column;gap:10px;">
+        <button class="btn mini primary">Điệp khúc · 0:55 → 1:27</button>
+        <div style="font-size:12px;">Bắt đầu: 55s · Kết thúc: 87s</div>
+        <div style="display:flex;gap:4px;"><button class="btn mini">0.85x</button><button class="btn mini active-pill">1.0x</button><button class="btn mini">1.15x</button></div>
+        <label style="font-size:12.5px;"><input type="checkbox" checked> Êm đầu/cuối nhạc (1s)</label>
+        <label style="font-size:12.5px;"><input type="checkbox"> Lưu kèm (.srt)</label>
+        <div style="display:flex;gap:4px;"><button class="btn mini active-pill">Cả 2</button><button class="btn mini">Có nhạc</button><button class="btn mini">Không tiếng</button></div>
+        <button class="btn primary" style="padding:10px;margin-top:6px;">Xác nhận dựng</button>
+        <div style="display:flex;gap:6px;"><button class="btn mini" style="flex:1;">+ Hàng đợi</button><button class="btn mini" style="flex:1;">Đổi bài</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="lib" class="panel hide">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong>Video đã xuất</strong>
+      <button class="btn mini">Mở thư mục Video VHS</button>
+    </div>
+    <div style="display:flex;gap:8px;margin:10px 0;flex-wrap:wrap;">
+      <input style="flex:1;padding:7px 10px;border-radius:9px;background:var(--card);border:1px solid var(--border);" placeholder="Tìm tên video…">
+      <button class="btn mini active-pill">Tất cả</button><button class="btn mini">Có nhạc</button><button class="btn mini">Không tiếng</button><button class="btn mini">Có bản nháp</button>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px;border-radius:12px;background:var(--card);flex-wrap:wrap;gap:8px;">
+      <span>Waiting For Love - Avicii · Có nhạc</span>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;">
+        <button class="btn mini primary">Xem thử</button><button class="btn mini">Sửa lại</button><button class="btn mini">Lưu ảnh bìa (.png)</button><button class="btn mini">Chép mô tả TikTok</button><button class="btn mini">Mở mốc (.txt)</button><button class="btn mini danger">Xóa</button>
+      </div>
+    </div>
+  </section>
+</div>
+<script>
+const ab = document.getElementById('abars');
+for (let i = 0; i < 42; i++) {
+  const d = document.createElement('div');
+  d.className = i < 16 ? 'on' : '';
+  d.style.height = (12 + Math.abs(Math.cos(i * 0.45) * 26)) + 'px';
+  ab.appendChild(d);
+}
+function show(id, btn) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  btn.classList.add('active');
+  ['s1','s2','lib'].forEach(x => document.getElementById(x).classList.toggle('hide', x !== id));
+}
+function sub(k, btn) {
+  btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active-pill'));
+  btn.classList.add('active-pill');
+  document.getElementById('sub-l').classList.toggle('hide', k !== 'l');
+  document.getElementById('sub-f').classList.toggle('hide', k !== 'f');
+}
+</script>
+</body>
+</html>

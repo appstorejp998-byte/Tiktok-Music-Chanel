@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VHS Glass — Mẫu 1: Analog Tape Studio</title>
+<style>
+  :root {
+    --bg: #111015;
+    --panel: rgba(26, 23, 30, 0.78);
+    --panel-2: rgba(36, 32, 41, 0.72);
+    --border: rgba(255, 224, 178, 0.22);
+    --text: #fff7eb;
+    --muted: #cbbba6;
+    --amber: #ffb347;
+    --coral: #ff6b6b;
+    --mint: #5ce1e6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--text);
+    font-family: "Segoe UI", Inter, system-ui, sans-serif;
+    background:
+      radial-gradient(circle at 15% 15%, rgba(255, 179, 71, 0.18), transparent 40%),
+      radial-gradient(circle at 85% 80%, rgba(255, 107, 107, 0.16), transparent 45%),
+      linear-gradient(145deg, #0d0c10, #19161d 55%, #12151c);
+    padding: 22px;
+  }
+  .shell {
+    max-width: 1280px; margin: 0 auto;
+    display: grid; grid-template-columns: 68px 1fr; gap: 16px;
+  }
+  .glass {
+    background: var(--panel); backdrop-filter: blur(22px);
+    border: 1px solid var(--border); border-radius: 22px;
+    box-shadow: 0 20px 60px rgba(0,0,0,.45), inset 0 1px rgba(255,255,255,.08);
+  }
+  .rail {
+    display: flex; flex-direction: column; align-items: center; padding: 16px 10px; gap: 12px;
+  }
+  .logo {
+    width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--amber), var(--coral));
+    color: #1b130e; font-weight: 800; font-size: 13px; letter-spacing: .04em;
+    margin-bottom: 10px;
+  }
+  .nav-btn {
+    width: 44px; height: 44px; border-radius: 14px; border: 1px solid transparent;
+    background: rgba(255,255,255,.05); color: var(--muted); cursor: pointer; font-size: 18px;
+    transition: .18s ease;
+  }
+  .nav-btn:hover { background: rgba(255,255,255,.12); color: var(--text); }
+  .nav-btn.active {
+    background: rgba(255, 179, 71, .18); border-color: var(--amber); color: var(--amber);
+    box-shadow: 0 0 18px rgba(255, 179, 71, .22);
+  }
+  .main { padding: 22px 26px; display: flex; flex-direction: column; gap: 18px; }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .tape-steps { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .step-pill {
+    padding: 7px 14px; border-radius: 999px; font-size: 12px; font-weight: 650;
+    letter-spacing: .04em; border: 1px solid rgba(255,255,255,.12);
+    background: rgba(255,255,255,.04); color: var(--muted); cursor: pointer;
+  }
+  .step-pill.active {
+    background: linear-gradient(135deg, var(--amber), #ff944d); color: #1a120b; border-color: transparent;
+  }
+  .rec-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--coral); margin-right: 6px; box-shadow: 0 0 8px var(--coral); }
+  .top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    padding: 9px 14px; border-radius: 12px; border: 1px solid var(--border);
+    background: rgba(255,255,255,.06); color: var(--text); font: inherit; font-size: 13px;
+    cursor: pointer; transition: .15s;
+  }
+  .btn:hover { background: rgba(255,255,255,.14); }
+  .btn.primary {
+    background: linear-gradient(135deg, var(--amber), #ff9248); color: #1d140c;
+    font-weight: 700; border-color: transparent;
+  }
+  .btn.danger { border-color: rgba(255,107,107,.5); color: #ffb3b3; }
+  .btn.mini { padding: 5px 9px; font-size: 12px; border-radius: 8px; }
+  .search-bar {
+    display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-radius: 16px;
+    background: var(--panel-2); border: 1px solid var(--border);
+  }
+  .search-bar input {
+    flex: 1; background: transparent; border: 0; color: var(--text); font-size: 14px; outline: none;
+  }
+  .view { display: none; }
+  .view.active { display: block; }
+  .cards-row {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 14px; margin-top: 14px;
+  }
+  .song-card {
+    background: var(--panel-2); border: 1px solid rgba(255,255,255,.1); border-radius: 16px;
+    padding: 10px; text-align: left; color: var(--text); cursor: pointer; transition: .18s;
+  }
+  .song-card:hover { transform: translateY(-2px); border-color: var(--amber); }
+  .art {
+    aspect-ratio: 1; border-radius: 11px; margin-bottom: 10px; position: relative; overflow: hidden;
+    background: linear-gradient(135deg, #ff6b6b, #5f2c82);
+    display: grid; place-items: center; font-size: 28px; font-weight: 800; color: rgba(255,255,255,.85);
+  }
+  .badge {
+    position: absolute; top: 8px; right: 8px; font-size: 10px; padding: 3px 7px; border-radius: 999px;
+    background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.2);
+  }
+  .studio-grid {
+    display: grid; grid-template-columns: 220px minmax(0, 1fr) 260px; gap: 18px; align-items: start;
+  }
+  .box {
+    background: var(--panel-2); border: 1px solid rgba(255,255,255,.1); border-radius: 18px; padding: 15px;
+  }
+  .crt-frame {
+    aspect-ratio: 9/16; border-radius: 16px; overflow: hidden; position: relative;
+    background: linear-gradient(160deg, #2d1e2f, #4e2a4f 45%, #1b2838);
+    border: 2px solid rgba(255, 179, 71, .35);
+    box-shadow: inset 0 0 30px rgba(0,0,0,.6);
+  }
+  .crt-scan {
+    position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(255,255,255,.03) 0 1px, transparent 1px 3px);
+  }
+  .crt-rec {
+    position: absolute; top: 12px; left: 12px; font-family: monospace; font-size: 11px;
+    color: var(--amber); background: rgba(0,0,0,.5); padding: 3px 7px; border-radius: 6px;
+  }
+  .crt-lyrics {
+    position: absolute; inset: auto 12px 18%; text-align: center; text-shadow: 0 2px 6px #000;
+  }
+  .crt-lyrics .en { font-size: 13px; font-weight: 700; }
+  .crt-lyrics .vi { font-size: 12px; color: var(--amber); margin-top: 4px; }
+  .wave-box {
+    background: #1a151b; border: 1px solid rgba(255, 179, 71, .25); border-radius: 14px; padding: 12px;
+  }
+  .bars {
+    display: flex; align-items: center; gap: 3px; height: 56px; cursor: pointer;
+  }
+  .bar {
+    flex: 1; border-radius: 4px; background: rgba(255,255,255,.22); transition: .1s;
+  }
+  .bar.played { background: linear-gradient(180deg, var(--amber), var(--coral)); }
+  .lyric-item {
+    display: grid; grid-template-columns: 44px 1fr 1fr; gap: 8px; padding: 9px;
+    border-radius: 10px; margin-top: 6px; background: rgba(255,255,255,.03);
+    border: 1px solid transparent;
+  }
+  .lyric-item.active { background: rgba(255, 179, 71, .12); border-color: rgba(255, 179, 71, .35); }
+  .lyric-item textarea {
+    width: 100%; background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.15);
+    color: var(--text); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 12.5px; resize: vertical;
+  }
+  .num-input {
+    width: 100%; background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.2);
+    color: var(--text); border-radius: 9px; padding: 8px; font: inherit; margin-top: 4px;
+  }
+  .video-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin-top: 14px;
+  }
+  .video-card {
+    background: var(--panel-2); border: 1px solid rgba(255,255,255,.1); border-radius: 16px;
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .status-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 14px; border-radius: 12px; background: rgba(255,255,255,.04); font-size: 13px; color: var(--muted);
+  }
+  @media (max-width: 980px) {
+    .shell { grid-template-columns: 1fr; }
+    .rail { flex-direction: row; justify-content: space-between; }
+    .studio-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail glass">
+    <div class="logo">VHS</div>
+    <button class="nav-btn active" onclick="showTab('studio', this)" title="Tạo video">⌕</button>
+    <button class="nav-btn" onclick="showTab('library', this)" title="Thư viện Video VHS">▤</button>
+  </aside>
+
+  <main class="main glass">
+    <div class="topbar">
+      <div class="tape-steps">
+        <button class="step-pill active" onclick="showStep(0, this)"><span class="rec-dot"></span>01 · TÌM BÀI</button>
+        <button class="step-pill" onclick="showStep(1, this)">02 · CẮT &amp; PHỤ ĐỀ</button>
+        <button class="step-pill" onclick="showStep(2, this)">03 · XUẤT MP4</button>
+      </div>
+      <div class="top-actions">
+        <button class="btn">Cài đặt Gemini</button>
+        <button class="btn">Thư mục đoạn nhạc</button>
+      </div>
+    </div>
+
+    <div class="search-bar">
+      <span>⌕</span>
+      <input placeholder="Tìm tên bài hát, nghệ sĩ hoặc dán link YouTube..." value="Starboy - The Weeknd">
+      <button class="btn">Tìm YouTube</button>
+    </div>
+
+    <section id="tab-studio" class="view active">
+      <div id="step-0" class="view active">
+        <h2 style="margin:0;font-size:18px;">Khám phá &amp; Kết quả</h2>
+        <div class="cards-row">
+          <button class="song-card" onclick="showStep(1, document.querySelectorAll('.step-pill')[1])">
+            <div class="art">♫<span class="badge">YouTube · 3:50</span></div>
+            <strong>Starboy</strong>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">The Weeknd, Daft Punk</div>
+          </button>
+          <button class="song-card" onclick="showStep(1, document.querySelectorAll('.step-pill')[1])">
+            <div class="art" style="background:linear-gradient(135deg,#2193b0,#6dd5ed);">♫<span class="badge">LRCLIB</span></div>
+            <strong>Waiting For Love</strong>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">Avicii</div>
+          </button>
+          <button class="song-card" onclick="showStep(1, document.querySelectorAll('.step-pill')[1])">
+            <div class="art" style="background:linear-gradient(135deg,#ee9ca7,#ffdde1);color:#2c181d;">♫<span class="badge">YouTube · 3:42</span></div>
+            <strong>Stronger</strong>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;">Kelly Clarkson</div>
+          </button>
+        </div>
+      </div>
+
+      <div id="step-1" class="view">
+        <div class="studio-grid">
+          <div class="box" style="padding:10px;">
+            <div class="crt-frame">
+              <div class="crt-scan"></div>
+              <div class="crt-rec">PLAY ▶ 00:14 / 00:32</div>
+              <div class="crt-lyrics">
+                <div class="en">Look what you've done</div>
+                <div class="vi">Nhìn xem em đã làm gì này</div>
+              </div>
+            </div>
+            <p style="font-size:12px;color:var(--muted);text-align:center;margin:8px 0 0;">Khung xem trước dọc 9:16</p>
+          </div>
+
+          <div class="box">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <div><strong style="font-size:16px;">Starboy</strong> <span style="color:var(--muted);font-size:13px;">· The Weeknd</span></div>
+              <span style="font-size:12px;color:var(--amber);">0:55 → 1:27 (32s)</span>
+            </div>
+            <div class="wave-box">
+              <div class="bars" id="bars" title="Bấm vào sóng âm để tua"></div>
+              <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:6px;">
+                <span id="cur-time">0:14</span><span>0:32</span>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin:14px 0 8px;">
+              <strong>Phụ đề</strong>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <button class="btn mini">-0.5s</button>
+                <span style="font-size:12px;color:var(--amber);">Lệch: 0s</span>
+                <button class="btn mini">+0.5s</button>
+                <button class="btn mini">Đặt lại 0s</button>
+                <button class="btn mini">Dịch tiếng Việt</button>
+                <button class="btn mini">anh ↔ em</button>
+              </div>
+            </div>
+
+            <div class="lyric-item active">
+              <span style="font-size:12px;color:var(--amber);">1:09</span>
+              <textarea rows="2">Look what you've done</textarea>
+              <textarea rows="2">Nhìn xem em đã làm gì này</textarea>
+            </div>
+            <div class="lyric-item">
+              <span style="font-size:12px;color:var(--muted);">1:12</span>
+              <textarea rows="2">I'm a motherfuckin' starboy</textarea>
+              <textarea rows="2">Anh là chàng trai tỏa sáng</textarea>
+            </div>
+          </div>
+
+          <div class="box">
+            <strong style="font-size:15px;">Căn mốc đoạn nhạc</strong>
+            <div style="margin-top:10px;">
+              <label style="font-size:12px;color:var(--muted);">Bắt đầu (giây)</label>
+              <input class="num-input" type="number" value="55.0">
+              <div style="display:flex;gap:5px;margin-top:6px;flex-wrap:wrap;">
+                <button class="btn mini">-0.5s</button>
+                <button class="btn mini">+0.5s</button>
+                <button class="btn mini">Lấy mốc hiện tại</button>
+              </div>
+            </div>
+            <div style="margin-top:12px;">
+              <label style="font-size:12px;color:var(--muted);">Kết thúc (giây)</label>
+              <input class="num-input" type="number" value="87.0">
+              <div style="display:flex;gap:5px;margin-top:6px;flex-wrap:wrap;">
+                <button class="btn mini">-0.5s</button>
+                <button class="btn mini">+0.5s</button>
+                <button class="btn mini">Lấy mốc hiện tại</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;">
+              <button class="btn" style="flex:1;">Chọn bản thu…</button>
+              <button class="btn" style="flex:1;">Nghe thử</button>
+            </div>
+            <button class="btn primary" style="width:100%;margin-top:14px;" onclick="showStep(2, document.querySelectorAll('.step-pill')[2])">Xác nhận dựng MP4</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="step-2" class="view">
+        <div class="box" style="text-align:center;padding:34px;">
+          <strong style="font-size:18px;">Đang dựng video VHS 9:16…</strong>
+          <p style="color:var(--muted);margin:8px 0 16px;">Độ phân giải 1080×1920 · Có nhạc &amp; phụ đề</p>
+          <button class="btn danger">Hủy tác vụ</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-library" class="view">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <h2 style="margin:0;font-size:18px;">Video đã xuất</h2>
+        <button class="btn">Mở thư mục Video VHS</button>
+      </div>
+      <div class="video-grid">
+        <div class="video-card">
+          <strong>Waiting For Love - Avicii</strong>
+          <span style="font-size:12px;color:var(--muted);">Có nhạc · 9:16 (32.4s)</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn mini primary">Xem thử</button>
+            <button class="btn mini">Mở ngoài</button>
+            <button class="btn mini">Mở mốc (.txt)</button>
+            <button class="btn mini danger">Xóa</button>
+          </div>
+        </div>
+        <div class="video-card">
+          <strong>Stronger - Kelly Clarkson</strong>
+          <span style="font-size:12px;color:var(--muted);">Không tiếng · 9:16 (34.9s)</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn mini primary">Xem thử</button>
+            <button class="btn mini">Mở ngoài</button>
+            <button class="btn mini">Mở mốc (.txt)</button>
+            <button class="btn mini danger">Xóa</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="status-strip">
+      <span>Sẵn sàng · Giao diện mẫu 1 (Analog Tape Studio)</span>
+      <button class="btn mini danger">Hủy</button>
+    </div>
+  </main>
+</div>
+
+<script>
+const bars = document.getElementById('bars');
+for (let i = 0; i < 48; i++) {
+  const b = document.createElement('div');
+  b.className = 'bar' + (i < 20 ? ' played' : '');
+  b.style.height = (20 + Math.abs(Math.sin(i * 0.45) * 32)) + 'px';
+  b.onclick = () => {
+    [...bars.children].forEach((el, idx) => el.classList.toggle('played', idx <= i));
+    document.getElementById('cur-time').textContent = '0:' + String(Math.round((i / 47) * 32)).padStart(2, '0');
+  };
+  bars.appendChild(b);
+}
+function showTab(name, btn) {
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('tab-studio').classList.toggle('active', name === 'studio');
+  document.getElementById('tab-library').classList.toggle('active', name === 'library');
+}
+function showStep(idx, btn) {
+  showTab('studio', document.querySelectorAll('.nav-btn')[0]);
+  document.querySelectorAll('.step-pill').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  [0,1,2].forEach(i => document.getElementById('step-' + i).classList.toggle('active', i === idx));
+}
+</script>
+</body>
+</html>

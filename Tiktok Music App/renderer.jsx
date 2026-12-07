@@ -1,752 +1,11 @@
-﻿import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { CLAUSE_HEAD_WORDS, Cover, DANGLING_TAIL_WORDS, DEFAULTS_KEY, INSEPARABLE_VI_PAIRS, SettingTip, StatusLeadIcon, classifyStatusTone, cleanSongTitle, discoveryPreviewCount, discoverySources, exportModes, fallbackTracks, fontFamilies, fontSizes, formatFixedMark, formatMark, formatTime, isLineTooLong, libraryFilters, makeLines, makeTikTokCaption, normalizeKey, platformLabels, readDefaults, readFontFamily, readFontSize, roundMark, speedOptions, splitTextMid, steps, subtitleModes, subtitlePositions, themes, wrapTwoLinesSmart } from './ui/shared.jsx';
+import { Settings } from './ui/SettingsDialog.jsx';
+import { DiscoveryPanel } from './ui/DiscoveryPanel.jsx';
+import { RecordingTimeline } from './ui/RecordingTimeline.jsx';
 
 const api = window.tiktok;
-
-const geminiModels = [
-  ['gemini-2.5-flash', 'Gemini 2.5 Flash (Khuyên dùng — dịch mượt & nhanh)'],
-  ['gemini-3-flash-preview', 'Gemini 3 Flash Preview (Thế hệ mới, tốc độ cao)'],
-  ['gemini-2.5-pro', 'Gemini 2.5 Pro (Sâu sắc nhất cho nhạc nhiều ẩn dụ)'],
-  ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite (Siêu nhanh, tiết kiệm)']
-];
-
-function Settings({ busy, onPickFolder }) {
-  const [configured, setConfigured] = useState(false);
-  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
-  const [customMode, setCustomMode] = useState(false);
-  const [customModelInput, setCustomModelInput] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState('');
-  const form = useRef();
-  const dialog = useRef();
-  const popup = useRef();
-  const trigger = useRef();
-
-  function closePopup() {
-    popup.current.hidePopover();
-    trigger.current.focus();
-  }
-
-  async function update(action, next) {
-    setSaving(true);
-    setMessage('');
-    try {
-      await action();
-      form.current.reset();
-      setConfigured(next);
-      setMessage(next ? 'Đã lưu khóa Gemini.' : 'Đã xóa khóa Gemini.');
-    } catch (error) {
-      setMessage(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return <>
-    <button className="action settings-button" type="button" ref={trigger}
-      popoverTarget="app-settings" disabled={busy}><span aria-hidden="true">⚙</span> Cài đặt</button>
-    <div id="app-settings" className="settings-popover" popover="auto" ref={popup}>
-      <button className="action" type="button" disabled={busy} onClick={() => {
-        closePopup();
-        setMessage('');
-        dialog.current.showModal();
-        api.geminiConfigured().then(setConfigured).catch(() => setMessage('Không đọc được cài đặt Gemini.'));
-        api.getGeminiModel?.().then(m => {
-          if (!m) return;
-          setGeminiModel(m);
-          const isPreset = geminiModels.some(([id]) => id === m);
-          setCustomMode(!isPreset);
-          if (!isPreset) setCustomModelInput(m);
-        }).catch(() => {});
-      }}>Cài đặt Gemini</button>
-      <button className="action" type="button" disabled={busy} onClick={() => {
-        closePopup();
-        onPickFolder();
-      }}>Thư mục lưu đoạn nhạc</button>
-    </div>
-    <dialog className="gemini-dialog" ref={dialog} aria-labelledby="gemini-heading"
-      onClose={() => form.current.reset()} onCancel={event => { if (saving) event.preventDefault(); }}>
-      <form ref={form} onSubmit={event => {
-        event.preventDefault();
-        const key = new FormData(event.currentTarget).get('key').trim();
-        update(() => api.saveGeminiKey(key), true);
-      }}>
-        <h2 id="gemini-heading">Cài đặt Gemini</h2>
-        <p>{configured ? 'Gemini sẽ dịch những câu còn trống.' : 'Nhập API key từ Google AI Studio để dùng Gemini.'}</p>
-        <label htmlFor="gemini-model">Model dịch &amp; nhận dạng (Google AI Studio API)</label>
-        <select id="gemini-model" value={customMode ? '__custom__' : geminiModel} disabled={saving} onChange={event => {
-          const next = event.target.value;
-          setMessage('');
-          if (next === '__custom__') {
-            setCustomMode(true);
-            setCustomModelInput(prev => prev || geminiModel);
-            return;
-          }
-          setCustomMode(false);
-          setGeminiModel(next);
-          api.saveGeminiModel?.(next)
-            .then(() => setMessage('Đã đổi model dịch sang ' + next + '.'))
-            .catch(err => setMessage(err.message.replace(/^Error invoking remote method '[^']+': Error: /, '')));
-        }}>
-          {geminiModels.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          <option value="__custom__">Nhập mã model API mới / tùy chỉnh…</option>
-        </select>
-        {customMode && <div className="custom-model-row">
-          <input type="text" value={customModelInput} disabled={saving}
-            placeholder="VD: gemini-2.5-flash hoặc mã API mới…"
-            onChange={e => setCustomModelInput(e.target.value)} />
-          <button type="button" className="action mini" disabled={saving || !customModelInput.trim()} onClick={() => {
-            const target = customModelInput.trim();
-            api.saveGeminiModel?.(target)
-              .then(saved => { setGeminiModel(saved); setMessage('Đã lưu mã model tùy chỉnh: ' + saved + ' (tự dự phòng về 2.5-flash nếu API chưa mở).'); })
-              .catch(err => setMessage(err.message.replace(/^Error invoking remote method '[^']+': Error: /, '')));
-          }}>Áp dụng</button>
-        </div>}
-        <label htmlFor="gemini-key">{configured ? 'Khóa Gemini API mới' : 'Khóa Gemini API'}</label>
-        <input id="gemini-key" name="key" type="password" autoComplete="off" spellCheck={false}
-          required disabled={saving} />
-        <div className="controls">
-          <button className="action primary" disabled={saving}>Lưu khóa</button>
-          {configured && <button className="action" type="button" disabled={saving}
-            onClick={() => update(api.removeGeminiKey, false)}>Xóa khóa</button>}
-          <button className="action" type="button" disabled={saving} onClick={() => dialog.current.close()}>Đóng</button>
-        </div>
-        <p role="status">{message}</p>
-      </form>
-    </dialog>
-  </>;
-}
-const fallbackTracks = [
-  ['Take Care of You', 'Adina Thembi'],
-  ['Risk It All', 'Alex Brown'],
-  ['Starboy', 'The Weeknd'],
-  ['Girl Band', 'Bonum Vol'],
-  ['The Ophelia', 'Composed Excels'],
-  ['Yellow', 'Coldplay'],
-  ['Dreams', 'Fleetwood Mac'],
-  ['Fast Car', 'Tracy Chapman'],
-  ['Linger', 'The Cranberries'],
-  ['The Scientist', 'Coldplay'],
-  ['Sweet Dreams (Are Made of This)', 'Eurythmics'],
-  ['Everywhere', 'Fleetwood Mac'],
-  ['Beautiful Day', 'U2'],
-  ['Wicked Game', 'Chris Isaak'],
-  ['Iris', 'The Goo Goo Dolls'],
-  ['Torn', 'Natalie Imbruglia'],
-  ['No Surprises', 'Radiohead']
-].map(([title, artist], index) => ({ title, artist, cover: index < 5 ? 'cover-' + (index + 1) + '.webp' : undefined }));
-
-const platformLabels = {
-  itunes: 'iTunes', youtube: 'YouTube', spotify: 'Spotify', soundcloud: 'SoundCloud', billboard: 'Billboard', tiktok: 'TikTok'
-};
-const discoverySources = ['itunes', 'spotify', 'billboard'];
-const discoveryPreviewCount = 5;
-
-function DiscoveryPanel({ source, songs, market, expanded, onExpand, busy, onSelect, hideDone, isDone }) {
-  const label = platformLabels[source];
-  const markets = source === 'itunes' ? [...new Set(songs?.map(song => song.chart.market))] : [];
-  const selectedMarket = markets.includes(market) ? market : markets[0];
-  const rawItems = selectedMarket ? songs.filter(song => song.chart.market === selectedMarket) : songs;
-  const items = rawItems && hideDone ? rawItems.filter(song => !isDone(song)) : rawItems;
-  const chart = rawItems?.[0]?.chart;
-
-  return <section className="chart-panel" aria-labelledby={'discover-' + source}>
-    <div className="chart-panel-head">
-      <div>
-        <h2 id={'discover-' + source}>{label}</h2>
-        {chart && <p className="secondary">{[chart.source, source !== 'itunes' && chart.market, chart.period].filter(Boolean).join(' · ')}</p>}
-      </div>
-      <div className="chart-panel-actions">
-        {(expanded || items?.length > discoveryPreviewCount) &&
-          <button className="action mini" type="button" onClick={onExpand}
-            aria-label={expanded ? undefined : 'Xem tất cả bài từ ' + label}>{expanded ? 'Về tất cả nguồn' : 'Xem tất cả'}</button>}
-      </div>
-    </div>
-    <div role="status">
-      {!rawItems && <p className="secondary">Đang tải {label}…</p>}
-      {rawItems?.length === 0 && <p className="secondary">Chưa tải được danh sách {label}.</p>}
-      {rawItems?.length > 0 && items?.length === 0 && <p className="secondary">Tất cả bài trong danh sách này đều đã làm.</p>}
-    </div>
-    {items?.length > 0 && <div className="chart-list">
-      {(expanded ? items : items.slice(0, discoveryPreviewCount)).map(song => {
-        const done = isDone(song);
-        return <button className={'chart-row' + (song.chart.rank ? '' : ' unranked')} type="button"
-          key={song.lookupUrl || song.url || song.catalogId || song.chart.rank} disabled={busy} onClick={() => onSelect(song)}>
-          {song.chart.rank && <b>#{song.chart.rank}</b>}
-          <Cover track={song}/><span><strong>{song.title}</strong><small>{song.artist}</small></span>
-          <div className="row-right-meta">
-            {done && <span className="done-badge">✓ Đã làm</span>}
-            <i>{song.lookupUrl ? 'Tìm bản thu' : 'Chọn'}</i>
-          </div>
-        </button>;
-      })}
-    </div>}
-  </section>;
-}
-
-function cleanSongTitle(title, artist = '') {
-  let text = String(title || '').trim();
-  const noiseRe = /\s*(?:[\[(][^\])]*(?:lyrics?|vietsub|viet\s*sub|sub|pinyin|karaoke|engsub|official|audio|visualizer|music\s*video|mv|hd|4k|hq|remastered|slowed|sped\s*up|tiktok)[^\])]*[\])]|(?:\s+[|–—-]\s+)(?:official\s+)?(?:lyrics?(?:\s*(?:&|\+|and)\s*vietsub)?|vietsub(?:\s*(?:&|\+|and)\s*lyrics?)?|audio|visualizer|music\s*video|mv|video|hd|4k))\s*$/i;
-  while (noiseRe.test(text)) text = text.replace(noiseRe, '').trim();
-  if (artist && text.includes(' - ')) {
-    const idx = text.indexOf(' - ');
-    const left = text.slice(0, idx).trim();
-    const right = text.slice(idx + 3).trim();
-    const artistLower = String(artist).trim().toLowerCase();
-    const primaryLower = artistLower.split(',')[0].trim();
-    if (left.toLowerCase() === artistLower || left.toLowerCase() === primaryLower) text = right;
-    else if (right.toLowerCase() === artistLower || right.toLowerCase() === primaryLower) text = left;
-  }
-  return text || String(title || '').trim();
-}
-function makeTikTokCaption(title, artist) {
-  const shortTitle = cleanSongTitle(title, artist);
-  const clean = value => (value || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, c => c === 'đ' ? 'd' : 'D').replace(/[^\p{L}\p{N}]/gu, '');
-  const tags = [...new Set([clean(shortTitle), clean(artist), 'nhac'].filter(Boolean))];
-  return [ [shortTitle, artist].filter(Boolean).join(' - '), tags.map(tag => '#' + tag).join(' ') ].filter(Boolean).join('\n');
-}
-const steps = ['Tìm bài hát', 'Chỉnh sửa video', 'Xuất video'];
-const themes = [
-  ['classic', 'Cổ điển'],
-  ['retro_purple', 'Tím hoài niệm'],
-  ['midnight_neon', 'Đêm Neon'],
-  ['warm_tape', 'Băng từ ấm'], ['ocean_blue', 'Biển đêm'],
-  ['rose_dusk', 'Hồng chiều'], ['mono_tape', 'Băng đen trắng']
-];
-const subtitleModes = [['bilingual', 'Song ngữ'], ['vi_only', 'Chỉ tiếng Việt']];
-const fontFamilies = [
-  ['default', 'Segoe UI'], ['arial', 'Arial'], ['times_new_roman', 'Times New Roman'], ['tahoma', 'Tahoma'],
-  ['calibri', 'Calibri'], ['cambria', 'Cambria'], ['verdana', 'Verdana']
-];
-const readFontFamily = data => data.fontFamily === 'georgia' ? 'times_new_roman'
-  : (fontFamilies.find(([id]) => id === data.fontFamily)?.[0] || 'default');
-const fontSizes = [32, 36, 40, 44, 48, 52, 56, 61, 64, 68, 72, 76, 80, 84, 88, 92, 96];
-const readFontSize = data => Number.isInteger(data.fontSize) && data.fontSize >= 32 && data.fontSize <= 96
-  ? data.fontSize : ({ small: 52, medium: 61, large: 72 }[data.fontScale] ?? 61);
-const subtitlePositions = [['bottom', 'Dưới'], ['middle', 'Giữa'], ['high', 'Cao (tránh nút TikTok)']];
-const exportModes = [
-  ['both', 'Xuất 2 bản: có nhạc và không tiếng'],
-  ['audio_only', 'Xuất 1 bản có nhạc'],
-  ['silent_only', 'Xuất 1 bản không tiếng']
-];
-const speedOptions = [[0.85, '0.85x Chậm'], [1, '1.0x Gốc'], [1.15, '1.15x Nhanh']];
-const libraryFilters = [['all', 'Tất cả'], ['unposted', 'Chưa đăng'], ['posted', 'Đã đăng'], ['audio', 'Có nhạc'], ['silent', 'Không tiếng'], ['draft', 'Có bản nháp']];
-const normalizeKey = text => String(text || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-const DEFAULTS_KEY = 'tiktok_music_defaults_v1';
-function readDefaults() {
-  try { return JSON.parse(localStorage.getItem(DEFAULTS_KEY) || '{}') || {}; }
-  catch { return {}; }
-}
-const DANGLING_TAIL_WORDS = new Set([
-  'i', 'you', 'we', 'he', 'she', 'they', "i'm", "i'll", "i've", "i'd", "you're", "you'll", "we're", "we'll",
-  'to', 'of', 'in', 'on', 'at', 'for', 'with', 'by', 'from', 'into', 'onto', 'about', 'that', 'which', 'who',
-  'be', 'am', 'is', 'are', 'was', 'were', 'been', 'will', 'would', 'can', 'could', 'should', 'shall', 'may',
-  'might', 'must', 'do', 'does', 'did', 'have', 'has', 'had', 'still', 'just', 'not', "don't", "won't", "can't",
-  'the', 'a', 'an', 'my', 'your', 'our', 'his', 'her', 'their', 'this', 'these', 'those', 'and', 'or', 'but',
-  'ở', 'tại', 'vào', 'đến', 'tới', 'cho', 'của', 'với', 'bằng', 'để', 'mà', 'rằng', 'là', 'sẽ', 'đang', 'đã',
-  'vẫn', 'cứ', 'rất', 'quá', 'những', 'các', 'một', 'mỗi', 'mọi', 'không', 'chẳng', 'chưa', 'đừng', 'hãy'
-]);
-const CLAUSE_HEAD_WORDS = new Set([
-  'and', 'but', 'so', 'or', 'yet', 'because', "'cause", 'cause', 'until', 'till', 'when', 'while', 'where',
-  'if', 'though', 'although', 'unless', 'before', 'after', 'since',
-  'và', 'nhưng', 'nên', 'vì', 'bởi', 'để', 'khi', 'mà', 'dù', 'nếu', 'cho', 'đến', 'còn', 'hoặc', 'hay'
-]);
-const INSEPARABLE_VI_PAIRS = new Set([
-  'ở đây', 'ở đó', 'ở lại', 'ở bên', 'ở cạnh', 'chờ đợi', 'đợi chờ', 'thế giới', 'cho đến', 'đến khi',
-  'lời thề', 'cất lên', 'nhắm mắt', 'xuôi tay', 'ngừng quay', 'bên em', 'bên anh', 'cạnh em', 'cạnh anh',
-  'mãi mãi', 'ngàn năm', 'trái tim', 'nước mắt', 'nụ cười', 'hạnh phúc', 'cô đơn', 'kỷ niệm', 'bầu trời'
-]);
-
-function splitTextMid(text) {
-  const s = (text || '').replace(/\s*\r?\n\s*/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!s) return ['', ''];
-  const mid = s.length / 2;
-
-  const punctBreaks = [...s.matchAll(/(?:[,;:–—/?!]|\s+-)\s+|\s+(?=\()/g)]
-    .filter(m => m.index >= s.length * 0.20 && m.index <= s.length * 0.80);
-  if (punctBreaks.length) {
-    const best = punctBreaks.sort((a, b) => Math.abs(a.index - mid) - Math.abs(b.index - mid))[0];
-    const cutIdx = best[0].trim() ? best.index + best[0].trimEnd().length : best.index;
-    const left = s.slice(0, cutIdx).trim();
-    const right = s.slice(cutIdx).trim();
-    if (left.length >= 8 && right.length >= 8) return [left, right];
-  }
-
-  const spaces = [...s.matchAll(/\s+/g)];
-  if (!spaces.length) return [s, ''];
-
-  let bestCut = null;
-  let bestScore = -1e9;
-  for (const m of spaces) {
-    const idx = m.index;
-    const ratio = idx / s.length;
-    if (ratio < 0.24 || ratio > 0.76) continue;
-    const left = s.slice(0, idx).trim();
-    const right = s.slice(idx + m[0].length).trim();
-    if (left.length < 10 || right.length < 10) continue;
-
-    const prevWord = (left.split(/\s+/).at(-1) || '').replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, '').toLowerCase();
-    const nextWord = (right.split(/\s+/)[0] || '').replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, '').toLowerCase();
-    const pair = (prevWord + ' ' + nextWord).trim();
-
-    let score = -Math.abs(ratio - 0.5) * 40;
-    if (CLAUSE_HEAD_WORDS.has(nextWord)) score += 22;
-    if (DANGLING_TAIL_WORDS.has(prevWord)) score -= 65;
-    if (INSEPARABLE_VI_PAIRS.has(pair)) score -= 75;
-    if (prevWord === 'still' && nextWord === 'be') score -= 80;
-    if (score > bestScore) {
-      bestScore = score;
-      bestCut = [left, right];
-    }
-  }
-  if (bestCut) return bestCut;
-
-  const fallback = spaces.sort((a, b) => Math.abs(a.index - mid) - Math.abs(b.index - mid))[0];
-  return [s.slice(0, fallback.index).trim(), s.slice(fallback.index + fallback[0].length).trim()];
-}
-
-function wrapTwoLinesSmart(text, maxSingleLine = 42) {
-  const raw = String(text || '').trim();
-  if (!raw || raw.includes('\n') || raw.length <= maxSingleLine) return raw;
-  const [l1, l2] = splitTextMid(raw);
-  if (!l1 || !l2) return raw;
-  return l1 + '\n' + l2;
-}
-
-const formatTime = seconds => Number.isFinite(seconds) ?
-  Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0') : '–';
-const isLineTooLong = text => {
-  const rows = String(text || '').split(/\r?\n/);
-  return rows.length > 2 || (rows.length === 1 ? rows[0].length > 74 : rows.some(r => r.length > 46));
-};
-const makeLines = (lines = [], nextId) => lines.map(l => ({
-  id: nextId(), time: l.time, text: l.text ?? '', translation: '', manualTranslation: false
-}));
-
-function Cover({ track }) {
-  const [failed, setFailed] = useState(false);
-  const src = track.youtubeId ? 'https://i.ytimg.com/vi/' + track.youtubeId + '/mqdefault.jpg' : track.cover;
-  return src && !failed ? <img src={src} alt="" loading="lazy" decoding="async"
-    referrerPolicy="no-referrer" onError={() => setFailed(true)} />
-    : <span className="cover-fallback" aria-hidden="true">♫</span>;
-}
-
-const roundMark = time => Math.round(time * 1000) / 1000;
-function formatMark(time) {
-  const millis = Math.round(Math.max(0, time) * 1000);
-  const fraction = String(millis % 1000).padStart(3, '0').replace(/0+$/, '');
-  return formatTime(Math.floor(millis / 1000)) + (fraction ? ',' + fraction : '');
-}
-function formatFixedMark(time) {
-  if (!Number.isFinite(time) || time < 0) return '0:00.0';
-  const tenths = Math.floor(time * 10);
-  const secs = Math.floor(tenths / 10);
-  return formatTime(secs) + '.' + (tenths % 10);
-}
-
-let sharedAudioCtx = null;
-const audioNodeCache = new WeakMap();
-
-function getAudioAnalyser(el) {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC || !el) return null;
-  const src = el.currentSrc || el.src || '';
-  if (/^https?:\/\//i.test(src)) return null;
-  if (!sharedAudioCtx) sharedAudioCtx = new AC();
-  let bundle = audioNodeCache.get(el);
-  if (!bundle) {
-    const source = sharedAudioCtx.createMediaElementSource(el);
-    const analyser = sharedAudioCtx.createAnalyser();
-    analyser.fftSize = 512;
-    analyser.smoothingTimeConstant = 0.82;
-    source.connect(analyser);
-    analyser.connect(sharedAudioCtx.destination);
-    bundle = { audioCtx: sharedAudioCtx, analyser, data: new Uint8Array(analyser.frequencyBinCount) };
-    audioNodeCache.set(el, bundle);
-  }
-  return bundle;
-}
-
-function NeonRibbonWaveCanvas({ audioRef, active }) {
-  const canvasRef = useRef(null);
-  const energyRef = useRef({ bass: 0, mid: 0, high: 0 });
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    let rafId = 0;
-    let bundle = null;
-    if (active && audioRef?.current) {
-      try {
-        bundle = getAudioAnalyser(audioRef.current);
-        if (bundle?.audioCtx.state === 'suspended') {
-          bundle.audioCtx.resume().catch(() => {});
-        }
-      } catch {}
-    }
-
-    let phase = 0;
-    const strands = [
-      { freq: 1.8, speed: 1.35, amp: 0.95, offset: 0.0, width: 2.2, alpha: 0.92 },
-      { freq: 2.4, speed: -1.05, amp: 0.78, offset: 1.1, width: 1.8, alpha: 0.80 },
-      { freq: 3.1, speed: 1.65, amp: 0.64, offset: 2.3, width: 1.5, alpha: 0.72 },
-      { freq: 1.4, speed: -0.85, amp: 0.85, offset: 3.6, width: 1.6, alpha: 0.65 },
-      { freq: 3.8, speed: 1.20, amp: 0.48, offset: 4.7, width: 1.2, alpha: 0.58 },
-      { freq: 2.8, speed: -1.45, amp: 0.56, offset: 5.4, width: 1.2, alpha: 0.50 },
-      { freq: 4.5, speed: 0.95, amp: 0.36, offset: 0.7, width: 1.0, alpha: 0.42 }
-    ];
-
-    const draw = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = canvas.clientWidth || 800;
-      const h = canvas.clientHeight || 76;
-      const cw = Math.round(w * dpr);
-      const ch = Math.round(h * dpr);
-      if (canvas.width !== cw || canvas.height !== ch) {
-        canvas.width = cw;
-        canvas.height = ch;
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      const midY = h / 2;
-      let targetBass = 0.06;
-      let targetMid = 0.05;
-      let targetHigh = 0.04;
-
-      if (active) {
-        let gotFFT = false;
-        if (bundle) {
-          bundle.analyser.getByteFrequencyData(bundle.data);
-          let bSum = 0, mSum = 0, hSum = 0;
-          for (let i = 1; i <= 10; i++) bSum += bundle.data[i];
-          for (let i = 11; i <= 42; i++) mSum += bundle.data[i];
-          for (let i = 43; i <= 96; i++) hSum += bundle.data[i];
-          if (bSum + mSum + hSum > 25) {
-            gotFFT = true;
-            targetBass = Math.min(1, (bSum / (10 * 255)) * 1.25);
-            targetMid = Math.min(1, (mSum / (32 * 255)) * 1.35);
-            targetHigh = Math.min(1, (hSum / (54 * 255)) * 1.45);
-          }
-        }
-        if (!gotFFT) {
-          targetBass = 0.48 + 0.32 * Math.abs(Math.sin(phase * 1.7));
-          targetMid = 0.42 + 0.30 * Math.abs(Math.cos(phase * 2.3 + 0.8));
-          targetHigh = 0.35 + 0.28 * Math.abs(Math.sin(phase * 3.1 + 1.9));
-        }
-      }
-
-      const e = energyRef.current;
-      e.bass += (targetBass - e.bass) * (active ? 0.28 : 0.12);
-      e.mid += (targetMid - e.mid) * (active ? 0.26 : 0.12);
-      e.high += (targetHigh - e.high) * (active ? 0.24 : 0.12);
-
-      phase += active ? (0.042 + e.bass * 0.045) : 0.012;
-
-      const prevComp = ctx.globalCompositeOperation;
-      ctx.globalCompositeOperation = 'lighter';
-
-      const strokeGrad = ctx.createLinearGradient(0, 0, w, 0);
-      strokeGrad.addColorStop(0.0, 'rgba(37, 99, 235, 0.15)');
-      strokeGrad.addColorStop(0.15, 'rgba(56, 189, 248, 0.95)');
-      strokeGrad.addColorStop(0.38, 'rgba(139, 92, 246, 0.95)');
-      strokeGrad.addColorStop(0.52, 'rgba(244, 114, 182, 0.98)');
-      strokeGrad.addColorStop(0.68, 'rgba(167, 139, 250, 0.95)');
-      strokeGrad.addColorStop(0.85, 'rgba(56, 189, 248, 0.95)');
-      strokeGrad.addColorStop(1.0, 'rgba(37, 99, 235, 0.15)');
-
-      const glowH = Math.max(6, (e.bass * 0.65 + e.mid * 0.35) * (h * 0.65));
-      const bgGlow = ctx.createRadialGradient(w * 0.5, midY, 2, w * 0.5, midY, w * 0.46);
-      bgGlow.addColorStop(0, `rgba(192, 132, 252, ${active ? 0.22 : 0.07})`);
-      bgGlow.addColorStop(0.5, `rgba(56, 189, 248, ${active ? 0.12 : 0.04})`);
-      bgGlow.addColorStop(1, 'rgba(14, 11, 28, 0)');
-      ctx.fillStyle = bgGlow;
-      ctx.fillRect(0, midY - glowH, w, glowH * 2);
-
-      const maxAmp = (h * 0.44) * Math.min(1.08, 0.16 + e.bass * 0.55 + e.mid * 0.38);
-      const stepX = Math.max(4, Math.floor(w / 150));
-
-      for (let s = 0; s < strands.length; s++) {
-        const st = strands[s];
-        ctx.beginPath();
-        ctx.lineWidth = st.width;
-        ctx.strokeStyle = strokeGrad;
-        ctx.globalAlpha = active ? st.alpha : st.alpha * 0.42;
-
-        for (let x = 0; x <= w; x += stepX) {
-          const u = x / w;
-          const windowEnv = Math.pow(Math.sin(Math.PI * u), 1.35);
-          const w1 = Math.sin(u * Math.PI * 2 * st.freq + phase * st.speed + st.offset);
-          const w2 = 0.52 * Math.sin(u * Math.PI * 2 * (st.freq * 2.15) - phase * st.speed * 0.72 + s * 0.9);
-          const w3 = (0.28 * e.high) * Math.cos(u * Math.PI * 2 * (st.freq * 3.7) + phase * 1.9);
-          const y = midY + (w1 + w2 + w3) * (maxAmp * st.amp * 0.62) * windowEnv;
-          if (x === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-      }
-
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = prevComp;
-
-      rafId = requestAnimationFrame(draw);
-    };
-
-    draw();
-    return () => cancelAnimationFrame(rafId);
-  }, [active, audioRef]);
-
-  return <canvas ref={canvasRef} className={'neon-ribbon-canvas' + (active ? ' is-active' : '')} aria-hidden="true" />;
-}
-
-function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragging, onRecording, disabled, unavailable, player, onClock, speed, visualizerAudio, visualizerPlaying, fullPlaying, onFullPlaying, volume, onVolume, clipControls, children }) {
-  const [recording, setRecording] = useState(null);
-  const [streamData, setStreamData] = useState(null);
-  const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
-  const [cursor, setCursor] = useState(0);
-  const [draft, setDraft] = useState(null);
-  const rail = useRef();
-  const cursorRef = useRef();
-  const drag = useRef(null);
-
-  useEffect(() => {
-    if (unavailable) return;
-    let current = true;
-    setStreamData(null);
-    api.streamUrl?.().then(info => {
-      if (!current || !info?.url) return;
-      setStreamData(info);
-      if (info.duration > 0) onDuration(prev => prev > 0 ? prev : info.duration);
-      onRecording(prev => prev || { url: info.url, duration: info.duration || duration || 0, wave: info.wave || '', streaming: !info.cached });
-    }).catch(() => {});
-    return () => { current = false; };
-  }, [attempt, unavailable]);
-
-  useEffect(() => {
-    if (unavailable) return;
-    let current = true;
-    setError('');
-    api.timeline().then(data => {
-      if (!current) return;
-      setRecording(data);
-      onDuration(data.duration);
-      onRecording(data);
-    }).catch(err => {
-      if (current) setError(err.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
-    });
-    return () => { current = false; };
-  }, [attempt, unavailable, onDuration, onRecording]);
-
-  useEffect(() => () => onDragging(false), [onDragging]);
-  useEffect(() => { if (player.current) player.current.playbackRate = speed; }, [recording, streamData, player, speed]);
-
-  useEffect(() => {
-    if (!visualizerPlaying || !duration || !visualizerAudio?.current) return;
-    let rafId = 0;
-    const syncCursor = () => {
-      const el = visualizerAudio.current;
-      if (el && cursorRef.current) {
-        const t = Math.max(0, Math.min(duration, el.currentTime || 0));
-        cursorRef.current.style.left = (t / duration * 100) + '%';
-      }
-      rafId = requestAnimationFrame(syncCursor);
-    };
-    syncCursor();
-    return () => cancelAnimationFrame(rafId);
-  }, [visualizerPlaying, visualizerAudio, duration]);
-
-  const activeMediaUrl = recording?.url || streamData?.url || '';
-  const hasAudioReady = Boolean(activeMediaUrl);
-
-  const clamp = (time, min, max) => roundMark(Math.max(min, Math.min(max, time)));
-  const effDuration = duration || recording?.duration || streamData?.duration || 0;
-  const first = draft?.[0] ?? clamp(Number(start) || 0, 0, Math.max(0, effDuration - 1));
-  const last = draft?.[1] ?? clamp(Number(end) || first + 1, Math.min(effDuration, first + 1), effDuration);
-  const percent = time => effDuration ? (time / effDuration * 100) + '%' : '0%';
-
-  function bounds(index, range) {
-    return index === 0 ? [0, range[1] - 1] : [range[0] + 1, effDuration];
-  }
-
-  function begin(event, index) {
-    if (disabled || event.button !== 0 || drag.current || effDuration < 1) return;
-    drag.current = {
-      id: event.pointerId, x: event.clientX, width: rail.current.clientWidth,
-      index, initial: [first, last], range: [first, last]
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    onDragging(true);
-  }
-
-  function move(event, index) {
-    const active = drag.current;
-    if (active?.id !== event.pointerId) return;
-    const range = [...active.initial];
-    const pixels = event.clientX - active.x;
-    if (index === 2) {
-      if (!active.moved && Math.abs(pixels) < 4) return;
-      active.moved = true;
-      const offset = clamp(pixels / active.width * effDuration, -range[0], effDuration - range[1]);
-      range[0] = roundMark(range[0] + offset);
-      range[1] = roundMark(range[1] + offset);
-    } else {
-      const [min, max] = bounds(index, range);
-      range[index] = clamp(range[index] + pixels / active.width * effDuration, min, max);
-    }
-    active.range = range;
-    setDraft(range);
-  }
-
-  function finish(event, commit) {
-    const active = drag.current;
-    if (active?.id !== event.pointerId) return;
-    drag.current = null;
-    setDraft(null);
-    onDragging(false);
-    if (!commit) return;
-    if (active.index === 2 && !active.moved) {
-      const rect = rail.current.getBoundingClientRect();
-      seek(clamp((event.clientX - rect.left) / rect.width * effDuration, 0, effDuration), true);
-    } else if (active.range.some((value, index) => value !== active.initial[index])) {
-      onCommit(...active.range);
-    }
-  }
-
-  function keyMove(event, index) {
-    const range = [first, last];
-    const [min, max] = bounds(index, range);
-    const delta = event.shiftKey ? 5 : 0.5;
-    const values = {
-      ArrowLeft: range[index] - delta, ArrowDown: range[index] - delta,
-      ArrowRight: range[index] + delta, ArrowUp: range[index] + delta, Home: min, End: max
-    };
-    if (!Object.hasOwn(values, event.key)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    range[index] = clamp(values[event.key], min, max);
-    onCommit(...range);
-  }
-
-  function seek(time, play) {
-    const audio = player.current;
-    if (!audio) return;
-    audio.currentTime = time;
-    setCursor(time);
-    onClock(time);
-    if (play) audio.play().catch(() => setError('Không phát được bản thu toàn bài.'));
-  }
-
-  return <section className="timeline-panel" aria-labelledby="timeline-heading">
-    <div className="timeline-head">
-      <div className="timeline-title-row">
-        <h2 id="timeline-heading">Chọn đoạn</h2>
-        {!recording && hasAudioReady && <span className="instant-stream-pill">⚡ Phát trực tiếp tức thì · Đang dựng chi tiết sóng…</span>}
-      </div>
-      {effDuration > 0 && <div className="timeline-marks" aria-label="Đoạn đang chọn">
-        <span><small>Bắt đầu</small>{formatFixedMark(first)}</span>
-        <span><small>Kết thúc</small>{formatFixedMark(last)}</span>
-        <span><small>Độ dài</small>{formatFixedMark(last - first)}</span>
-      </div>}
-    </div>
-    <div className="timeline-rail unified-neon-rail" ref={rail}>
-      <NeonRibbonWaveCanvas audioRef={visualizerAudio} active={visualizerPlaying} />
-      {(hasAudioReady || effDuration > 0) && <>
-        <div className="timeline-cursor" ref={cursorRef} style={{ left: percent(cursor) }} aria-hidden="true" />
-        <input className="timeline-seek" type="range" aria-label="Tua bản thu"
-          aria-valuetext={formatFixedMark(cursor)} min="0" max={effDuration || 1} step="0.001" value={Math.min(cursor, effDuration || 1)}
-          onChange={event => seek(Number(event.target.value), false)}
-          onPointerUp={event => {
-            const { left, width } = rail.current.getBoundingClientRect();
-            if (width && effDuration) seek(clamp((event.clientX - left) / width * effDuration, 0, effDuration), true);
-          }} />
-        <div className="timeline-selection" style={{ left: percent(first), width: percent(last - first),
-          pointerEvents: disabled ? 'none' : undefined }} aria-hidden="true"
-          onPointerDown={event => begin(event, 2)} onPointerMove={event => move(event, 2)}
-          onPointerUp={event => { move(event, 2); finish(event, true); }}
-          onPointerCancel={event => finish(event, false)} onLostPointerCapture={event => finish(event, false)} />
-        {[first, last].map((value, index) => {
-          const [min, max] = bounds(index, [first, last]);
-          return <button type="button" key={index} className={'timeline-handle ' + (index ? 'end' : 'start')}
-            role="slider" aria-label={index ? 'Mốc kết thúc' : 'Mốc bắt đầu'}
-            aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={formatFixedMark(value)}
-            aria-orientation="horizontal"
-            disabled={disabled || effDuration < 1} style={{ left: percent(value) }}
-            onKeyDown={event => keyMove(event, index)}
-            onPointerDown={event => begin(event, index)}
-            onPointerMove={event => move(event, index)}
-            onPointerUp={event => { move(event, index); finish(event, true); }}
-            onPointerCancel={event => finish(event, false)}
-            onLostPointerCapture={event => finish(event, false)} />;
-        })}
-      </>}
-      {!hasAudioReady && effDuration <= 0 && <span className="timeline-empty" role="status">{unavailable ? 'Chọn lại tệp bản thu để hiện sóng nhạc.' :
-        error || 'Đang kết nối luồng nhạc…'}</span>}
-    </div>
-    {effDuration > 0 && <div className="timeline-scale" aria-label="Thời lượng toàn bài">
-      {[0, .25, .5, .75, 1].map(point => <span key={point}>{point === 1 ? formatFixedMark(effDuration) : formatTime(Math.floor(point * effDuration))}</span>)}
-    </div>}
-    <div className="timeline-actions">
-      {clipControls}
-      {hasAudioReady && <>
-        <audio ref={player} className="sr" src={activeMediaUrl} preload="auto"
-          aria-label="Nghe toàn bản thu"
-          onPlay={event => { onFullPlaying?.(true); onClock(event.currentTarget.currentTime); }}
-          onPause={() => onFullPlaying?.(false)}
-          onEnded={() => onFullPlaying?.(false)}
-          onSeeking={event => onClock(event.currentTarget.currentTime)}
-          onTimeUpdate={event => {
-            const time = Math.min(effDuration || Infinity, event.currentTarget.currentTime);
-            setCursor(time);
-            onClock(time, false);
-          }}
-          onError={() => { if (recording) setError('Không phát được bản thu toàn bài.'); }} />
-        <span className="timeline-sep" aria-hidden="true" />
-        <button type="button" className={'action mini full-play-btn' + (fullPlaying ? ' primary' : '')}
-          onClick={() => {
-            const audio = player.current;
-            if (!audio) return;
-            if (!audio.paused) audio.pause();
-            else audio.play().catch(() => setError('Không phát được bản thu toàn bài.'));
-          }}>
-          {fullPlaying ? '⏸ Toàn bài' : '▶ Toàn bài'}
-        </button>
-        <span className="full-clock">{formatFixedMark(cursor)} / {formatFixedMark(effDuration)}</span>
-        <label className="vol-control" title="Âm lượng nghe thử">
-          <span aria-hidden="true">{volume === 0 ? '🔇' : '🔊'}</span>
-          <input type="range" min="0" max="1" step="0.05" value={volume}
-            aria-label="Âm lượng nghe thử"
-            onChange={e => onVolume?.(Number(e.target.value))} />
-        </label>
-        <button type="button" className="action mini" disabled={disabled || Boolean(draft) || effDuration < 1}
-          onClick={() => {
-            const length = Math.max(1, Math.min(last - first, effDuration));
-            const nextStart = clamp(player.current?.currentTime ?? cursor, 0, effDuration - length);
-            onCommit(nextStart, roundMark(nextStart + length));
-          }}>Đặt đoạn tại đây</button>
-      </>}
-      {error && <button type="button" className="action mini" disabled={disabled}
-        onClick={() => { setRecording(null); onRecording(null); setCursor(0); setAttempt(value => value + 1); }}>Thử tải lại sóng</button>}
-      <div className="timeline-right-tools">
-        <span className="shortcut-pill" title="Phím tắt biên tập">[ ] Cắt nhanh · Space Phát · M Gán mốc</span>
-        {children}
-      </div>
-    </div>
-  </section>;
-}
-
-function SettingTip({ text, children }) {
-  const id = useId();
-  const [dismissed, dismiss] = useState(false);
-  return <div className="setting-tip" data-dismissed={dismissed || undefined}
-    onMouseEnter={() => dismiss(false)} onFocus={() => dismiss(false)}
-    onKeyDown={event => { if (event.key === 'Escape') dismiss(true); }}>
-    {children(id)}<span id={id} role="tooltip">{text}</span>
-  </div>;
-}
 
 function App() {
   const [step, setStep] = useState(0);
@@ -815,6 +74,9 @@ function App() {
   const [saveSrt, setSaveSrt] = useState(Boolean(initialDefaults.saveSrt));
   const [pasteText, setPasteText] = useState('');
   const pasteDialog = useRef();
+  const [pasteTransText, setPasteTransText] = useState('');
+  const pasteTransDialog = useRef();
+  const lastUntranslatedSigRef = useRef('');
   const [queue, setQueue] = useState([]);
   const queueLoaded = useRef(false);
   const [postedMap, setPostedMap] = useState({});
@@ -856,7 +118,11 @@ function App() {
   const automaticRange = useRef(null);
   const rangeRevision = useRef(0);
   const editedRanges = useRef(new Map());
+  const translationMemory = useRef(new Map());
+  const coveredAudioSpans = useRef([]);
   const lyricsEdited = useRef(false);
+  const manualTimePinnedRef = useRef(false);
+  const gpuSyncInFlightRef = useRef(false);
   const lineSeq = useRef(1);
   const nextLineId = () => 'l' + (lineSeq.current++);
   const captionsMatch = captions?.captionRange?.[0] === Number(start) &&
@@ -905,6 +171,18 @@ function App() {
     return () => { current = false; };
   }, []);
   useEffect(() => { heading.current?.focus(); }, [step, libraryView]);
+  useEffect(() => {
+    if (step !== 1 || !fullDuration || fullDuration < 1 || draggingRange) return;
+    const s = Number(start);
+    const e = Number(end);
+    if (Number.isFinite(e) && e > fullDuration) {
+      const clampedEnd = roundMark(fullDuration);
+      const clampedStart = Number.isFinite(s) ? roundMark(Math.min(s, Math.max(0, clampedEnd - 1))) : 0;
+      setStart(String(clampedStart));
+      setEnd(String(clampedEnd));
+      setCaptions(prev => prev?.captionRange ? { ...prev, captionRange: [clampedStart, clampedEnd] } : prev);
+    }
+  }, [step, fullDuration, draggingRange]);
   useEffect(() => {
     if (!searchFocused || !canSuggest || composingQuery || busy) return;
     let current = true;
@@ -980,6 +258,7 @@ function App() {
       const displayedResults = results.filter((song, index) => song.source !== 'spotify' ||
         index === results.findIndex(other => other.source === 'spotify' && other.sourceUrl === song.sourceUrl));
       setSearchResults(displayedResults);
+      setSearchSourceFilter(prev => (prev !== 'all' && displayedResults.length > 0 && !displayedResults.some(s => s.source === prev)) ? 'all' : prev);
       setSearchNotice([
         spotifyUnconfigured && 'Spotify chưa được cấu hình. Bạn vẫn có thể tìm trên SoundCloud và YouTube.',
         spotifyUnmatched && 'Chưa tìm thấy bản thu SoundCloud hoặc YouTube khớp với bài Spotify này. Bạn có thể tìm lại.',
@@ -1074,6 +353,9 @@ function App() {
       setSegment(null);
       resetRangeMode();
       setTrack(song);
+      if (Array.isArray(data.lines) && data.lines.some(l => l?.text?.trim())) {
+        coveredAudioSpans.current = [[0, Math.max(data.duration || 0, 86400)]];
+      }
       setCustomLines(makeLines(data.lines, nextLineId));
       setDisplayTitle(cleanSongTitle(data.title || '', data.artist || ''));
       setEditedTikTokCaption(null);
@@ -1135,8 +417,12 @@ function App() {
   function resetRangeMode() {
     rangeRevision.current++;
     gpuSyncRef.current = '';
+    manualTimePinnedRef.current = false; lastUntranslatedSigRef.current = '';
     setGpuSyncState({ key: '', status: 'idle', detail: '' });
     editedRanges.current.clear();
+    translationMemory.current.clear();
+    coveredAudioSpans.current = [];
+    manualTimePinnedRef.current = false; lastUntranslatedSigRef.current = '';
     lyricsEdited.current = false;
     setLineUndo([]);
     automaticRange.current = null;
@@ -1148,8 +434,57 @@ function App() {
     setRecordingMissing(false);
   }
 
+  function hydrateLinesWithMemory(rawRows) {
+    return (rawRows || []).map(row => {
+      const nk = normalizeKey(row.text);
+      const mem = nk ? translationMemory.current.get(nk) : null;
+      const tr = row.translation?.trim() ? row.translation : (mem?.tr || '');
+      const manual = Boolean(row.manualTranslation || (tr && mem?.manual));
+      return {
+        id: row.id || nextLineId(),
+        time: Number(row.time) || 0,
+        text: row.text ?? '',
+        translation: tr,
+        manualTranslation: manual,
+        ...(row.isUserAdded ? { isUserAdded: true } : {})
+      };
+    });
+  }
+
+  function isSpanCovered(a, b) {
+    if (!(b > a)) return false;
+    const spans = [...coveredAudioSpans.current].sort((x, y) => x[0] - y[0]);
+    let cur = a;
+    for (const [s, e] of spans) {
+      if (s <= cur + 0.65 && e > cur) cur = e;
+      if (cur >= b - 0.65) return true;
+    }
+    return false;
+  }
+
+  function recordCoveredSpan(a, b) {
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return;
+    const next = [...coveredAudioSpans.current, [a, b]].sort((x, y) => x[0] - y[0]);
+    const merged = [];
+    for (const [s, e] of next) {
+      if (!merged.length || s > merged.at(-1)[1] + 0.5) merged.push([s, e]);
+      else merged.at(-1)[1] = Math.max(merged.at(-1)[1], e);
+    }
+    coveredAudioSpans.current = merged;
+  }
+
   function changeRange(first, last) {
     if (first === start && last === end) return;
+    for (const item of customLines) {
+      const nk = normalizeKey(item.text);
+      if (nk && item.translation?.trim()) {
+        translationMemory.current.set(nk, { tr: item.translation, manual: Boolean(item.manualTranslation) });
+      }
+    }
+    if (validRange && customLines.some(l => l.text?.trim())) {
+      recordCoveredSpan(Number(start), Number(end));
+    }
+
     setLineUndo([]);
     rangeRevision.current++;
     automaticRange.current = null;
@@ -1160,19 +495,102 @@ function App() {
     setRangeTouched(false);
     setCaptionStatus('');
     setCaptionError(false);
+
+    const nFirst = Number(first);
+    const nLast = Number(last);
+    const maxAllowed = Math.min(fullDuration || 86400, 86400);
+    const nextValid = Boolean(String(first).trim() && String(last).trim() && nFirst >= 0 && nLast <= maxAllowed + 0.5 && nLast - nFirst >= 1);
+
     if (lyricsEdited.current && validRange && (captionsMatch || (!captions && manualRange))) {
       editedRanges.current.set(JSON.stringify([Number(start), Number(end)]), {
         lines: customLines, offset: lyricOffset,
         captions: captions || { captionRange: [Number(start), Number(end)], originalVietnamese }
       });
     }
-    const saved = editedRanges.current.get(JSON.stringify([Number(first), Number(last)]));
+    const saved = editedRanges.current.get(JSON.stringify([nFirst, nLast]));
     if (saved) {
-      setCaptions(saved.captions);
-      setCustomLines(saved.lines);
+      setCaptions({ ...(saved.captions || {}), captionRange: [nFirst, nLast] });
+      setCustomLines(hydrateLinesWithMemory(saved.lines));
       setLyricOffset(saved.offset);
       setSelectedLineIndex(0);
+      lyricsEdited.current = true;
+      return;
     }
+
+    // ZERO-RELOAD FAST PATH 1: Full-song timed lyrics available (`segment.lines` or `fullLyrics.lines`)
+    const masterCatalog = (Array.isArray(segment?.lines) && segment.lines.some(l => l?.text?.trim()))
+      ? segment.lines
+      : ((Array.isArray(fullLyrics?.lines) && fullLyrics.lines.some(l => l?.text?.trim())) ? fullLyrics.lines : null);
+
+    if (nextValid && masterCatalog) {
+      const prevStart = Number(start);
+      const prevEnd = Number(end);
+      const hasPrevOverlap = Number.isFinite(prevStart) && Number.isFinite(prevEnd) && prevEnd > prevStart &&
+        customLines.some(l => l?.text?.trim()) && Math.max(prevStart, nFirst) < Math.min(prevEnd, nLast);
+
+      let mergedRows;
+      if (hasPrevOverlap) {
+        const kept = customLines.filter(l => {
+          const t = shiftTime(l.time);
+          return t >= prevStart - 0.4 && t <= prevEnd + 0.4 && (Boolean(l.text?.trim()) || t < prevEnd - 0.15);
+        });
+        const outside = masterCatalog.filter(l => {
+          const t = Number(l.time) || 0;
+          return t < prevStart - 0.35 || t > prevEnd - 0.1;
+        });
+        mergedRows = hydrateLinesWithMemory([...kept, ...outside]).sort((a, b) => a.time - b.time);
+      } else {
+        mergedRows = hydrateLinesWithMemory(masterCatalog).sort((a, b) => a.time - b.time);
+      }
+
+      const origVi = captions?.originalVietnamese ?? Boolean(segment?.originalVietnamese ?? fullLyrics?.originalVietnamese);
+      const inNewRange = mergedRows.filter((line, idx, arr) =>
+        Boolean(line.text?.trim()) &&
+        shiftTime(line.time) < nLast &&
+        (arr[idx + 1] ? shiftTime(arr[idx + 1].time) : Infinity) > nFirst
+      );
+      const needMoreTr = !origVi && inNewRange.some(l => !l.manualTranslation && !l.translation?.trim());
+
+      recordCoveredSpan(0, Math.max(fullDuration || 0, 86400));
+      setCustomLines(mergedRows);
+      setCaptions(prev => ({
+        ...(prev || {}),
+        captionSource: prev?.captionSource || 'recording',
+        captionRange: [nFirst, nLast],
+        originalVietnamese: origVi,
+        needsTranslation: needMoreTr
+      }));
+      if (!needMoreTr) {
+        automaticRange.current = JSON.stringify([nFirst, nLast]);
+      }
+      lyricsEdited.current = false;
+      return;
+    }
+
+    // ZERO-RELOAD FAST PATH 2: Trimming or adjusting within already-transcribed audio span
+    if (nextValid && isSpanCovered(nFirst, nLast) && customLines.some(l => l.text?.trim())) {
+      const hydrated = hydrateLinesWithMemory(customLines);
+      const origVi = captions?.originalVietnamese ?? Boolean(segment?.originalVietnamese);
+      const inNewRange = hydrated.filter((line, idx, arr) =>
+        Boolean(line.text?.trim()) &&
+        shiftTime(line.time) < nLast &&
+        (arr[idx + 1] ? shiftTime(arr[idx + 1].time) : Infinity) > nFirst
+      );
+      const needMoreTr = !origVi && inNewRange.some(l => !l.manualTranslation && !l.translation?.trim());
+      setCustomLines(hydrated);
+      setCaptions(prev => ({
+        ...(prev || {}),
+        captionSource: prev?.captionSource || 'auto',
+        captionRange: [nFirst, nLast],
+        originalVietnamese: origVi,
+        needsTranslation: needMoreTr
+      }));
+      if (!needMoreTr) {
+        automaticRange.current = JSON.stringify([nFirst, nLast]);
+      }
+      return;
+    }
+
     if (captions || manualRange) lyricsEdited.current = Boolean(saved);
   }
 
@@ -1246,12 +664,20 @@ function App() {
 
   function editLine(id, field, value) {
     lyricsEdited.current = true;
-    setCustomLines(previous => previous.map(item => item.id === id ? {
-      ...item,
-      isUserAdded: true,
-      [field]: value,
-      ...(field === 'translation' && { manualTranslation: true })
-    } : item));
+    setCustomLines(previous => previous.map(item => {
+      if (item.id !== id) return item;
+      const updated = {
+        ...item,
+        isUserAdded: true,
+        [field]: value,
+        ...(field === 'translation' && { manualTranslation: true })
+      };
+      const nk = normalizeKey(updated.text);
+      if (nk && updated.translation?.trim()) {
+        translationMemory.current.set(nk, { tr: updated.translation, manual: Boolean(updated.manualTranslation) });
+      }
+      return updated;
+    }));
   }
 
   function shiftSingleLine(id, nextTime) {
@@ -1259,6 +685,7 @@ function App() {
     const line = customLines.find(item => item.id === id);
     if (!line || line.time === safeTime) return;
     setLineUndo(previous => [...previous, { line, timeOnly: true }]);
+    manualTimePinnedRef.current = true;
     lyricsEdited.current = true;
     setCustomLines(previous => previous
       .map(item => item.id === id ? { ...item, time: safeTime } : item)
@@ -1455,6 +882,44 @@ function App() {
     }).catch(err => setStatus(err.message));
   }
 
+  function copyOriginalExcerpt() {
+    const src = excerpt.map(l => String(l.text || '').replace(/\s*\r?\n\s*/g, ' ').trim()).filter(Boolean);
+    if (!src.length) {
+      setStatus('Chưa có lời gốc trong đoạn này để chép.');
+      return;
+    }
+    navigator.clipboard.writeText(src.join('\n'))
+      .then(() => setStatus(`Đã chép ${src.length} dòng lời gốc vào bộ nhớ tạm.`))
+      .catch(() => setStatus('Không chép được vào bộ nhớ tạm.'));
+  }
+
+  function applyPastedTranslations(event) {
+    event.preventDefault();
+    const rows = pasteTransText.split(/\r?\n/).map(r => r.replace(/^\s*(?:\[?\d+\]?[.):\-]\s*)/, '').trim()).filter(Boolean);
+    if (!rows.length || !excerpt.length) return;
+    setLineUndo(prev => [...prev, { snapshot: customLines }]);
+    lyricsEdited.current = true;
+    const idToTr = new Map();
+    excerpt.forEach((line, idx) => {
+      if (rows[idx]) {
+        const wrapped = rows[idx].length > 42 ? wrapTwoLinesSmart(rows[idx], 42) : rows[idx];
+        idToTr.set(line.id, wrapped);
+        const nk = normalizeKey(line.text);
+        if (nk) translationMemory.current.set(nk, { tr: wrapped, manual: true });
+      }
+    });
+    setCustomLines(prev => prev.map(item => idToTr.has(item.id)
+      ? { ...item, translation: idToTr.get(item.id), manualTranslation: true }
+      : item));
+    setCaptionError(false);
+    setCaptions(prev => prev?.needsTranslation ? { ...prev, needsTranslation: false } : prev);
+    setPasteTransText('');
+    pasteTransDialog.current?.close();
+    const msg = `✓ Đã áp dụng ${Math.min(rows.length, excerpt.length)} dòng bản dịch tiếng Việt.`;
+    setCaptionStatus(msg);
+    setStatus(msg);
+  }
+
   function applyPastedLyrics(event) {
     event.preventDefault();
     const rows = pasteText.split(/\r?\n/).map(r => r.trim()).filter(Boolean);
@@ -1475,6 +940,8 @@ function App() {
     setCustomLines(nextLines);
     setLyricOffset(0);
     setSelectedLineIndex(0);
+    manualTimePinnedRef.current = false; lastUntranslatedSigRef.current = '';
+    gpuSyncRef.current = '';
     setPasteText('');
     pasteDialog.current?.close();
     setStatus(`Đã tách ${nextLines.length} câu hát. Bấm phím M khi nghe thử để gán nhịp nhanh.`);
@@ -1503,8 +970,9 @@ function App() {
     report('Đang dịch lời sang tiếng Việt…');
     const sentTimeById = new Map(linesSource.map(item => [item.id, timeFor(item.time)]));
     const payload = linesSource.map(item => ({ ...item, time: sentTimeById.get(item.id) }));
-    const translated = await api.translate(first, last, {}, false, offset, payload, captionData);
+    const translated = await api.translate(first, last, replaceAutomatic ? { forceRefresh: true } : {}, false, offset, payload, captionData);
     if (revision !== rangeRevision.current) return;
+    const usedFallback = Array.isArray(translated) && translated.some(item => item?.fallback);
     const exactTransMap = new Map(translated.map(item => [Number(item.time), item.text]));
     const normTextTransMap = new Map();
     for (const srcItem of payload) {
@@ -1524,25 +992,23 @@ function App() {
       }
       return undefined;
     };
-    const translations = {
-      size: exactTransMap.size,
-      get(targetTime) {
-        const t = Number(targetTime);
-        if (exactTransMap.has(t)) return exactTransMap.get(t);
-        for (const [kTime, valText] of exactTransMap.entries()) {
-          if (Math.abs(kTime - t) < 0.48) return valText;
-        }
-        return undefined;
-      }
-    };
     setCustomLines(previous => previous.map(item => {
       const matched = lookupTranslation(item);
+      const nk = normalizeKey(item.text);
+      if (matched && nk && !item.manualTranslation) {
+        if (!usedFallback || !translationMemory.current.has(nk)) {
+          translationMemory.current.set(nk, { tr: matched, manual: false, fallback: usedFallback });
+        }
+      }
       if (matched && !item.manualTranslation && (replaceAutomatic || !item.translation.trim())) {
         return { ...item, translation: matched };
       }
       return item;
     }));
-    report('Đã cập nhật bản dịch.');
+    const engineName = Array.isArray(translated) ? translated.find(it => it?.engine)?.engine : '';
+    report(usedFallback
+      ? '✓ Đã dịch tự động qua cổng dự phòng (Khóa AI đang nghỉ 429 — có thể Xuất ngay).'
+      : (engineName && !/^gemini-/i.test(engineName) ? `✓ Đã dịch xong qua ${engineName}.` : '✓ Đã cập nhật bản dịch tiếng Việt.'));
   }
 
   function translate() {
@@ -1575,9 +1041,13 @@ function App() {
       loadCaptions('auto');
       return;
     }
+    if (!manual && manualTimePinnedRef.current) return;
+
     const rangeKey = `${first}-${last}`;
+    const hasLocalClip = Boolean(clip?.url && !clip?.streaming);
     const revision = rangeRevision.current;
     gpuSyncRef.current = rangeKey;
+    gpuSyncInFlightRef.current = true;
     setGpuSyncState({ key: rangeKey, status: 'syncing', detail: '⚡ Đang tự động khớp giọng hát trên GPU…' });
     if (manual) setCaptionStatus('⚡ Đang căn khớp mốc phụ đề theo giọng hát trên GPU…');
 
@@ -1592,31 +1062,43 @@ function App() {
         setGpuSyncState({ key: '', status: 'idle', detail: '' });
         return;
       }
-      if (!manual && lyricsEdited.current) {
-        setGpuSyncState({ key: rangeKey, status: 'idle', detail: 'Bạn đã sửa tay nên giữ nguyên mốc.' });
+      if (!manual && manualTimePinnedRef.current) {
+        setGpuSyncState({ key: rangeKey, status: 'idle', detail: 'Giữ nguyên mốc bạn vừa chỉnh tay.' });
         return;
       }
       if (!res?.aligned || !Array.isArray(res.lines) || !res.lines.length) {
+        // If local audio wasn't ready yet when this attempt started, clear gpuSyncRef so it auto-retries when timeline.wav lands!
+        if (!hasLocalClip && !manual) {
+          gpuSyncRef.current = '';
+        }
         const msg = res?.reason || 'Giữ nguyên mốc phụ đề hiện tại.';
-        setGpuSyncState({ key: rangeKey, status: 'idle', detail: msg });
+        setGpuSyncState({ key: hasLocalClip ? rangeKey : '', status: 'idle', detail: msg });
         if (manual) setCaptionStatus(msg);
         return;
       }
 
-      if (manual) setLineUndo(prev => [...prev, { snapshot }]);
+      if (manual) {
+        manualTimePinnedRef.current = false; lastUntranslatedSigRef.current = '';
+        setLineUndo(prev => [...prev, { snapshot }]);
+      }
 
       if (!res.reselected) {
         const timeById = new Map(res.lines.filter(r => r.id).map(r => [r.id, Number(r.time)]));
         setCustomLines(prev => prev
           .map((item, idx) => {
             const nextT = timeById.has(item.id) ? timeById.get(item.id) : Number(res.lines[idx]?.time ?? item.time);
-            return { ...item, time: Number.isFinite(nextT) ? nextT : item.time };
+            const nk = normalizeKey(item.text);
+            const mem = nk ? translationMemory.current.get(nk) : null;
+            const tr = item.translation?.trim() ? item.translation : (mem?.tr || '');
+            return {
+              ...item,
+              time: Number.isFinite(nextT) ? nextT : item.time,
+              translation: tr,
+              manualTranslation: Boolean(item.manualTranslation || (tr && mem?.manual))
+            };
           })
           .sort((a, b) => a.time - b.time));
         setLyricOffset(0);
-        if (!originalVietnamese) {
-          automaticRange.current = null;
-        }
       } else {
         let builtLines = [];
         setCustomLines(prev => {
@@ -1626,7 +1108,8 @@ function App() {
             if (k && item.translation?.trim()) prevTrans.set(k, { tr: item.translation, manual: item.manualTranslation });
           }
           builtLines = res.lines.map(row => {
-            const hit = prevTrans.get(normalizeKey(row.text));
+            const nk = normalizeKey(row.text);
+            const hit = prevTrans.get(nk) || (nk ? translationMemory.current.get(nk) : null);
             return {
               id: nextLineId(),
               time: Number(row.time) || 0,
@@ -1641,14 +1124,10 @@ function App() {
         if (res.originalVietnamese) {
           setCaptions(prev => ({ ...(prev || {}), captionRange: [first, last], originalVietnamese: true }));
         } else if (!originalVietnamese) {
-          automaticRange.current = null;
-          setTimeout(() => {
-            if (revision !== rangeRevision.current) return;
-            const needTr = builtLines.some(l => l.text.trim() && !l.translation.trim() && l.time < last);
-            if (needTr) {
-              translateRange(first, last, builtLines, setCaptionStatus).catch(() => {});
-            }
-          }, 60);
+          const needTr = builtLines.some(l => l.text.trim() && !l.translation.trim() && l.time < last);
+          if (needTr) {
+            automaticRange.current = null;
+          }
         }
       }
 
@@ -1660,9 +1139,14 @@ function App() {
       if (manual) setCaptionStatus(summary + '.');
     } catch (err) {
       if (revision !== rangeRevision.current) return;
+      if (!hasLocalClip && !manual) {
+        gpuSyncRef.current = '';
+      }
       const cleanMsg = (err?.message || '').replace(/^Error invoking remote method '[^']+': Error: /, '');
-      setGpuSyncState({ key: rangeKey, status: 'idle', detail: cleanMsg });
+      setGpuSyncState({ key: '', status: 'idle', detail: cleanMsg });
       if (manual) setCaptionStatus(cleanMsg || 'Chưa căn khớp được bằng GPU.');
+    } finally {
+      gpuSyncInFlightRef.current = false;
     }
   }
 
@@ -1671,7 +1155,7 @@ function App() {
     if (!range || pending.current || recordingMissing) return;
     const revision = rangeRevision.current;
     const current = () => revision === rangeRevision.current;
-    const report = message => { if (current()) setCaptionStatus(message); };
+    const report = message => { if (current()) { setCaptionStatus(message); setStatus(message); } };
     automaticRange.current = JSON.stringify(range);
     setCaptionTask(true);
     setCaptionError(false);
@@ -1688,14 +1172,67 @@ function App() {
         let data = captions;
         let lines = customLines;
         if (!translationOnly) {
-          const response = await api.captions(...range, source);
+          let fetchRange = range;
+          let mergeMode = 'replace';
+          let boundarySec = 0;
+          if (source === 'auto' && customLines.some(l => l.text?.trim()) && coveredAudioSpans.current.length > 0) {
+            const ov = coveredAudioSpans.current.find(([cs, ce]) => Math.max(cs, range[0]) < Math.min(ce, range[1]) - 0.5);
+            if (ov) {
+              const [cs, ce] = ov;
+              if (range[0] >= cs - 0.5 && range[1] > ce + 0.5) {
+                boundarySec = ce;
+                fetchRange = [roundMark(Math.max(0, Math.min(ce - 0.15, range[1] - 1.2))), range[1]];
+                mergeMode = 'append_tail';
+              } else if (range[1] <= ce + 0.5 && range[0] < cs - 0.5) {
+                boundarySec = cs;
+                fetchRange = [range[0], roundMark(Math.max(cs + 0.15, range[0] + 1.2))];
+                mergeMode = 'prepend_head';
+              }
+            }
+          }
+
+          const response = await api.captions(...fetchRange, source);
           if (!current()) return;
           const { lines: fetched, ...metadata } = response;
-          if (metadata.captionRange?.[0] !== range[0] || metadata.captionRange?.[1] !== range[1]) {
+          if (metadata.captionRange && (Math.abs(metadata.captionRange[0] - fetchRange[0]) > 1.0 || Math.abs(metadata.captionRange[1] - fetchRange[1]) > 3.0)) {
             throw new Error('Phụ đề trả về sai mốc. Hãy thử lại.');
           }
-          lines = makeLines(fetched, nextLineId);
-          data = { ...metadata, needsTranslation: !metadata.originalVietnamese && lines.some(line => line.text.trim()) };
+
+          const freshRows = hydrateLinesWithMemory(makeLines(fetched, nextLineId)).map(r =>
+            lyricOffset ? { ...r, time: roundMark(Math.max(0, r.time - lyricOffset)) } : r
+          );
+
+          if (mergeMode === 'append_tail') {
+            const keptHead = hydrateLinesWithMemory(customLines).filter(l => {
+              const t = shiftTime(l.time);
+              return t < fetchRange[0] + 0.05 && (Boolean(l.text?.trim()) || t < boundarySec - 0.25);
+            });
+            lines = [...keptHead, ...freshRows].sort((a, b) => a.time - b.time);
+          } else if (mergeMode === 'prepend_head') {
+            const trimmedHead = freshRows.filter(l => shiftTime(l.time) < boundarySec - 0.05);
+            const keptTail = hydrateLinesWithMemory(customLines).filter(l => shiftTime(l.time) >= boundarySec - 0.05);
+            lines = [...trimmedHead, ...keptTail].sort((a, b) => a.time - b.time);
+          } else {
+            const preservedOutside = hydrateLinesWithMemory(customLines).filter(l => {
+              const t = shiftTime(l.time);
+              return Boolean(l.text?.trim()) && (t < range[0] - 0.35 || t > range[1] + 0.35);
+            });
+            lines = [...preservedOutside, ...freshRows].sort((a, b) => a.time - b.time);
+          }
+
+          recordCoveredSpan(range[0], range[1]);
+          if (metadata.captionSource === 'lrclib' || metadata.captionSource === 'youtube') {
+            recordCoveredSpan(0, Math.max(fullDuration || 0, 86400));
+          }
+          const activeInClip = lines.filter((l, idx, arr) =>
+            Boolean(l.text?.trim()) && shiftTime(l.time) < range[1] &&
+            (arr[idx + 1] ? shiftTime(arr[idx + 1].time) : Infinity) > range[0]
+          );
+          data = {
+            ...metadata,
+            captionRange: range,
+            needsTranslation: !metadata.originalVietnamese && activeInClip.some(line => !line.translation.trim())
+          };
           lyricsEdited.current = false;
           editedRanges.current.delete(JSON.stringify(range));
           setCaptions(data);
@@ -1902,7 +1439,7 @@ function App() {
       ? 'Cần bản thu để xuất video.' : 'Phụ đề hoặc bản dịch của đoạn này chưa sẵn sàng.';
   }
   const audioOnly = Boolean((segment?.youtubeId || segment?.recordingUrl) && !customLines.some(line => line.text.trim()));
-  const excerpt = captionsStale ? [] : customLines.filter((line, index, lines) =>
+  const excerpt = customLines.filter((line, index, lines) =>
     (Boolean(line.text?.trim()) || Boolean(line.translation?.trim()) || Boolean(line.isUserAdded)) &&
     shiftTime(line.time) < Number(end) &&
     (lines[index + 1] ? shiftTime(lines[index + 1].time) : Infinity) > Number(start));
@@ -1913,27 +1450,69 @@ function App() {
     const last = Number(end);
     if (!validRange) return;
     const range = JSON.stringify([first, last]);
-    const needsCaptions = captionsStale || (!captions && !excerpt.length);
-    const needsTranslation = !captions && !originalVietnamese &&
-      excerpt.some(line => line.text.trim() && !line.manualTranslation && !line.translation.trim());
-    const retryTranslation = captionsMatch && captions.needsTranslation;
-    if (automaticRange.current === range || (!needsCaptions && !needsTranslation && !retryTranslation)) return;
+    const masterCatalog = (Array.isArray(segment?.lines) && segment.lines.some(l => l?.text?.trim()))
+      ? segment.lines
+      : ((Array.isArray(fullLyrics?.lines) && fullLyrics.lines.some(l => l?.text?.trim())) ? fullLyrics.lines : null);
+    const hasMasterLyrics = Boolean(masterCatalog);
+
+    if (hasMasterLyrics && !customLines.some(l => l?.text?.trim())) {
+      setCustomLines(hydrateLinesWithMemory(makeLines(masterCatalog, nextLineId)));
+      return;
+    }
+
+    const spanAlreadyCovered = hasMasterLyrics || isSpanCovered(first, last);
+    const needsCaptions = !spanAlreadyCovered && (captionsStale || (!captions && !excerpt.length));
+    const untranslatedRows = originalVietnamese
+      ? []
+      : excerpt.filter(line => line.text.trim() && !line.manualTranslation && !line.translation.trim());
+    const hasUntranslatedInClip = untranslatedRows.length > 0;
+    const untranslatedSig = `${range}|${untranslatedRows.map(l => l.text.trim()).join('||')}`;
+
+    if (needsCaptions) {
+      if (automaticRange.current === range) return;
+    } else if (hasUntranslatedInClip) {
+      if (captionError || lastUntranslatedSigRef.current === untranslatedSig) return;
+    } else {
+      return;
+    }
 
     const revision = rangeRevision.current;
-    const delayMs = automaticRange.current === null ? 60 : 380;
+    const delayMs = hasUntranslatedInClip ? 35 : (automaticRange.current === null ? 55 : 260);
     const timer = setTimeout(() => {
       if (pending.current || revision !== rangeRevision.current) return;
-      if (needsCaptions || retryTranslation) loadCaptions('auto', retryTranslation);
-      else {
+      if (needsCaptions) {
+        loadCaptions('auto', false);
+      } else {
         automaticRange.current = range;
-        act('Đang dịch lời sang tiếng Việt…', () => translateRange(first, last, customLines, setCaptionStatus), setCaptionStatus);
+        lastUntranslatedSigRef.current = untranslatedSig;
+        const reportBoth = msg => { setCaptionStatus(msg); setStatus(msg); };
+        act('Đang dịch lời sang tiếng Việt…', async () => {
+          try {
+            await translateRange(first, last, customLines, reportBoth, false, captions);
+            setCaptionError(false);
+            setCaptions(prev => ({
+              ...(prev || { originalVietnamese: false }),
+              captionRange: [first, last],
+              needsTranslation: false
+            }));
+          } catch (err) {
+            setCaptionError(true);
+            setCaptions(prev => ({
+              ...(prev || { originalVietnamese: false }),
+              captionRange: [first, last],
+              needsTranslation: true
+            }));
+            throw err;
+          }
+        }, reportBoth);
       }
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [step, libraryView, busy, draggingRange, segment, start, end, captions, manualRange, recordingMissing, validRange]);
+  }, [step, libraryView, busy, draggingRange, segment, fullLyrics, customLines, excerpt.length, captionError, start, end, captions, manualRange, recordingMissing, validRange]);
 
   useEffect(() => {
-    if (step !== 1 || libraryView || busy || !clip?.url || !validRange || captionsStale || captionTask || draggingRange || recordingMissing) return;
+    // Wait until audio (`clip?.url`) is ready so Step 1 startup & Gemini translation run with zero competition!
+    if (step !== 1 || libraryView || !clip?.url || !validRange || captionTask || draggingRange || recordingMissing) return;
     if (!excerpt.length) return;
     if (hasHallucinationSpam(excerpt)) {
       automaticRange.current = null;
@@ -1941,23 +1520,30 @@ function App() {
       setCaptions(null);
       return;
     }
-    if (lyricsEdited.current) return;
+    if (manualTimePinnedRef.current) return;
     const rangeKey = `${Number(start)}-${Number(end)}`;
     if (gpuSyncRef.current === rangeKey) return;
+    // Prefer local decoded audio (`!clip.streaming`, ~0.25s); if only remote stream exists, wait 1.4s in case timeline.wav is finishing
+    const waitMs = clip.streaming ? 1400 : 120;
     const timer = setTimeout(() => {
-      if (gpuSyncRef.current !== rangeKey && !lyricsEdited.current && !pending.current) {
+      if (gpuSyncRef.current !== rangeKey && !manualTimePinnedRef.current && !draggingRange && !captionTask) {
         runGpuSync(false);
       }
-    }, 120);
+    }, waitMs);
     return () => clearTimeout(timer);
-  }, [step, libraryView, busy, clip, validRange, start, end, excerpt.length, captionsStale, captionTask, draggingRange, recordingMissing]);
+  }, [step, libraryView, clip?.url, clip?.streaming, validRange, start, end, excerpt.length, captionTask, draggingRange, recordingMissing]);
 
   useEffect(() => {
     const duration = fullDuration || (!recording ? segment?.duration : 0);
     if (step !== 1 || libraryView || recordingMissing || !(duration >= 1)) return;
     let current = true;
     api.timedLyrics(duration).then(data => {
-      if (current) setFullLyrics(data);
+      if (!current) return;
+      setFullLyrics(data);
+      if (Array.isArray(data?.lines) && data.lines.some(l => l?.text?.trim())) {
+        recordCoveredSpan(0, Math.max(duration, 86400));
+        setCustomLines(prev => prev.some(l => l?.text?.trim()) ? prev : hydrateLinesWithMemory(makeLines(data.lines, nextLineId)));
+      }
     }).catch(() => {
       if (current) setFullLyrics(null);
     });
@@ -2184,6 +1770,20 @@ function App() {
 
   const itunesMarkets = [...new Set((discoveryBySource.itunes || []).map(s => s.chart?.market).filter(Boolean))];
   const longLineCount = excerpt.filter(l => isLineTooLong(l.text) || (!originalVietnamese && isLineTooLong(l.translation))).length;
+  const rangeStatusText = recordingMissing
+    ? (canAutoResolveRecording ? 'Bản nháp sẽ tự tìm lại bản thu khi xuất.' : 'Chọn lại tệp bản thu của bản nháp.')
+    : invalidRange ? rangeMessage
+    : captionStatus || (captionsStale && validRange ? 'Đang chờ phụ đề khớp với hai mốc mới.' : '');
+  const rangeStatusTone = classifyStatusTone(rangeStatusText, {
+    forceError: invalidRange || captionError || (recordingMissing && !canAutoResolveRecording),
+    isBusy: busy || captionTask
+  });
+  const isTranslatingNow = Boolean((busy || captionTask) && !originalVietnamese && /đang\s+(?:dịch|thử\s+dịch)/i.test(captionStatus || status));
+  const subtitleLiveMsg = captionStatus || (isTranslatingNow ? status : '') || (invalidRange ? rangeMessage : '');
+  const subtitleLiveTone = classifyStatusTone(subtitleLiveMsg, {
+    forceError: invalidRange || captionError,
+    isBusy: busy || captionTask
+  });
   const saveCover = payload => act('Đang xuất ảnh bìa 9:16…', async () => {
     const res = await api.exportCover(payload);
     setStatus('Đã lưu ảnh bìa: ' + (res.name || 'PNG'));
@@ -2335,7 +1935,28 @@ function App() {
         <button className={'action nav-lib-btn' + (libraryView ? ' is-active' : '')} type="button" disabled={busy}
           onClick={() => { setLibraryView(v => !v); setStatus(''); refreshSyncState(); }}>▤ Video đã xuất</button>
         <button className="action" type="button" disabled={busy} onClick={() => openLocalAudio()}>Mở tệp nhạc</button>
-        <Settings busy={busy} onPickFolder={() => act('', async () => {
+        <Settings busy={busy} onModelChange={nextModel => {
+          if (step === 1 && segment && !originalVietnamese) {
+            automaticRange.current = null;
+            setCaptionError(false);
+            const first = Number(start), last = Number(end);
+            if (validRange && !pending.current && customLines.some(l => l.text.trim() && !l.manualTranslation)) {
+              const linesForTr = customLines.map(item => item.manualTranslation ? item : { ...item, translation: '' });
+              automaticRange.current = JSON.stringify([first, last]);
+              const reportModelTr = msg => { setCaptionStatus(msg); setStatus(msg); };
+              act(`Đang dịch lời sang tiếng Việt (${nextModel})…`, async () => {
+                try {
+                  await translateRange(first, last, linesForTr, reportModelTr, true);
+                  setCaptionError(false);
+                  setCaptions(prev => prev?.needsTranslation ? { ...prev, needsTranslation: false } : prev);
+                } catch (err) {
+                  setCaptionError(true);
+                  throw err;
+                }
+              }, reportModelTr);
+            }
+          }
+        }} onPickFolder={() => act('', async () => {
           const directory = await api.pickClipCache();
           if (directory) { setStatus('Thư mục lưu đoạn nhạc đã chọn · ' + directory); refreshSyncState(); }
         })}/>
@@ -2392,7 +2013,11 @@ function App() {
             </button>;
           })}
         </div>}
-        {searched && !filteredSearchTracks.length && <div className="empty-search"><strong>{searchNotice ? 'Chưa có kết quả để chọn' : 'Chưa tìm thấy bài phù hợp với bộ lọc'}</strong><p>Thử tắt bộ lọc hoặc tìm tên bài, nghệ sĩ, link SoundCloud / Spotify / YouTube.</p></div>}
+        {searched && !filteredSearchTracks.length && <div className="empty-search">
+          <strong>{tracks.length > 0 ? `Tìm thấy ${tracks.length} bài nhưng đang ẩn bởi bộ lọc` : (searchNotice ? 'Chưa có kết quả để chọn' : 'Chưa tìm thấy bài phù hợp')}</strong>
+          <p>{tracks.length > 0 ? 'Bấm nút bên dưới để hiện toàn bộ kết quả vừa tìm được.' : 'Thử tìm tên bài kèm nghệ sĩ hoặc dán link YouTube / Spotify / SoundCloud.'}</p>
+          {tracks.length > 0 && <div className="controls"><button type="button" className="action mini primary" onClick={() => { setSearchSourceFilter('all'); setHideLongRemix(false); setShowDoneSearch(true); }}>Hiện tất cả {tracks.length} kết quả</button></div>}
+        </div>}
         {!searched && <div className="discovery-layout">
           <div className={'chart-sections three-col' + (chartPlatform === 'all' ? '' : ' single-source')}>
             {visibleSources.map(source => <DiscoveryPanel key={source} source={source} songs={discoveryBySource[source]}
@@ -2634,16 +2259,20 @@ function App() {
             <div className="lyrics-title-wrap">
               <h3>Phụ đề</h3>
               <span className="help-tip" title="−/+ 0,2s dời từng dòng. Bấm M khi nghe để gán mốc nhanh. Ctrl+Z để hoàn tác.">?</span>
+              {subtitleLiveTone !== 'empty' && <span className={'sub-live-badge tone-' + subtitleLiveTone} role="status" title={subtitleLiveMsg}>
+                <StatusLeadIcon tone={subtitleLiveTone} />
+                <span className="sub-live-text">{subtitleLiveMsg.replace(/^[✓⚠⚡]\s*/, '')}</span>
+              </span>}
             </div>
             <div className="lyrics-head-actions">
               <button
                 className={'action mini gpu-sync-btn' + (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? ' is-synced' : '') + (gpuSyncState.status === 'syncing' ? ' is-syncing' : '')}
                 type="button"
-                disabled={busy || gpuSyncState.status === 'syncing' || recordingMissing}
-                title={gpuSyncState.detail || 'Dùng faster-whisper trên GPU RTX 4060 để căn khớp mốc phụ đề chuẩn 100% theo giọng hát thật'}
+                disabled={gpuSyncState.status === 'syncing' || recordingMissing}
+                title={gpuSyncState.detail || 'Tự động khớp mốc phụ đề theo giọng hát trên GPU RTX 4060 (bấm nếu muốn khớp lại sau khi chỉnh tay)'}
                 onClick={() => runGpuSync(true)}>
-                {gpuSyncState.status === 'syncing' ? '⚡ Đang khớp GPU…' :
-                  (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? '✓ Đã khớp GPU' : '⚡ Khớp giọng GPU')}
+                {gpuSyncState.status === 'syncing' ? '⚡ Tự khớp GPU…' :
+                  (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? '✓ Đã khớp GPU' : '⚡ Tự khớp GPU')}
               </button>
               {longLineCount > 0 && <button className="action mini warn-btn" type="button" disabled={busy}
                 title="Căn ngắt 2 dòng tự nhiên không đứt ý (đoạn quá dài >88 ký tự mới tách mốc)" onClick={splitAllLongLines}>Căn câu dài ({longLineCount})</button>}
@@ -2664,6 +2293,8 @@ function App() {
               </div>
               <div className="lyrics-content-tools" role="group" aria-label="Nội dung phụ đề">
               <button className="action mini" type="button" disabled={busy} onClick={() => { setPasteText(''); pasteDialog.current?.showModal(); }}>Dán lời…</button>
+              {!originalVietnamese && <button className="action mini" type="button" disabled={busy || !excerpt.length} onClick={copyOriginalExcerpt} title="Chép toàn bộ lời gốc của đoạn đang chọn">Chép lời gốc</button>}
+              {!originalVietnamese && <button className="action mini" type="button" disabled={busy || !excerpt.length} onClick={() => { setPasteTransText(excerpt.map(l => l.translation || '').join('\n').trim()); pasteTransDialog.current?.showModal(); }} title="Dán nhanh bản dịch tiếng Việt cho toàn bộ các dòng trong đoạn">Dán bản dịch…</button>}
               {!originalVietnamese && <>
                 <button className="action mini" disabled={busy || !excerpt.some(line => line.text.trim())} onClick={translate}>Dịch lại</button>
                 <button className="action mini" disabled={busy || !excerpt.some(line =>
@@ -2674,7 +2305,7 @@ function App() {
           </div>
           {excerpt.length > 0 && <div className={'lyrics-col-heads' + (originalVietnamese ? ' single-col' : '')}>
             <span>{originalVietnamese ? 'Tiếng Việt (lời gốc)' : 'Lời gốc'}</span>
-            {!originalVietnamese && <span>Tiếng Việt</span>}
+            {!originalVietnamese && <span>Tiếng Việt{isTranslatingNow && <em className="col-translating-tag"><span className="status-spin-ring" aria-hidden="true" />Đang dịch…</em>}</span>}
           </div>}
           <div className="lyrics compact-lyrics">{excerpt.map((line, index) => {
             const origLong = isLineTooLong(line.text);
@@ -2708,7 +2339,8 @@ function App() {
               </div>
               {!originalVietnamese && <div className="lyric-field">
                 <textarea aria-label="Tiếng Việt" lang="vi" rows={1} maxLength={1000} disabled={busy}
-                  className={transLong ? 'too-long' : undefined}
+                  placeholder={!line.translation && isTranslatingNow ? 'Đang dịch sang tiếng Việt…' : undefined}
+                  className={[transLong && 'too-long', (!line.translation && isTranslatingNow) && 'translating-box'].filter(Boolean).join(' ') || undefined}
                   value={line.translation}
                   onFocus={() => { setSelectedLineIndex(index); showLine(shiftTime(line.time)); }}
                   onChange={event => editLine(line.id, 'translation', event.target.value)} />
@@ -2765,9 +2397,12 @@ function App() {
             </div>
           </div>
           </details>
-          <p id="range-status" className="range-status" role="status">{recordingMissing ? (canAutoResolveRecording ? 'Bản nháp sẽ tự tìm lại bản thu khi xuất.' : 'Chọn lại tệp bản thu của bản nháp.') :
-            invalidRange ? rangeMessage :
-            captionStatus || (captionsStale && validRange ? 'Đang chờ phụ đề khớp với hai mốc mới.' : '')}</p>
+          <p id="range-status" className={'range-status ' + (rangeStatusTone === 'empty' ? 'is-empty' : 'has-tone tone-' + rangeStatusTone)} role="status">
+            {rangeStatusTone !== 'empty' && <>
+              <StatusLeadIcon tone={rangeStatusTone} />
+              <span className="range-status-text">{rangeStatusText.replace(/^[✓⚠]\s*/, '')}</span>
+            </>}
+          </p>
           <details className="export-accordion">
             <summary>Tùy chọn xuất: {exportMode === 'both' ? '2 bản' : exportMode === 'audio_only' ? 'Có nhạc' : 'Không tiếng'} · {playbackSpeed}x · {fadeAudio ? 'Fade' : 'Không fade'} · {saveSrt ? 'Kèm .srt' : 'Không .srt'}</summary>
             <div className="export-opts">
@@ -2826,7 +2461,10 @@ function App() {
         </div>}
       </section>}
       <div className="status-bar">
-        <p className="status" role="status">{status}</p>
+        <p className={'status' + (busy && status ? ' is-busy-status' : '')} role="status">
+          {busy && status && <span className="status-spin-ring" aria-hidden="true" />}
+          <span>{status}</span>
+        </p>
         {busy && <button className="action" type="button" onClick={() => {
           api.cancelTask().catch(() => {});
           setStatus('Đang hủy tác vụ…');
@@ -2841,7 +2479,19 @@ function App() {
       <video key={playing.url} controls autoPlay src={playing.url}
         onError={() => setStatus('Không phát được tệp video này.')} />
     </section>}
-    <dialog className="gemini-dialog paste-dialog" ref={pasteDialog} aria-labelledby="paste-heading">
+    <dialog className="gemini-dialog paste-dialog" ref={pasteTransDialog} aria-labelledby="paste-trans-heading">
+      <form onSubmit={applyPastedTranslations}>
+        <h2 id="paste-trans-heading">Dán bản dịch Tiếng Việt ({excerpt.length} dòng)</h2>
+        <p className="secondary">Mỗi dòng tiếng Việt sẽ tự động gán khớp 1-1 vào từng câu lời gốc của đoạn đang chọn (hỗ trợ Ctrl+Z hoàn tác).</p>
+        <textarea rows={8} value={pasteTransText} onChange={e => setPasteTransText(e.target.value)}
+          placeholder={excerpt.slice(0, 4).map((l, i) => `Dòng ${i + 1}: ${l.text.replace(/\s+/g, ' ')}`).join('\n')} />
+        <div className="controls">
+          <button className="action primary" type="submit" disabled={!pasteTransText.trim()}>Áp dụng bản dịch</button>
+          <button className="action" type="button" onClick={() => pasteTransDialog.current?.close()}>Đóng</button>
+        </div>
+      </form>
+    </dialog>
+        <dialog className="gemini-dialog paste-dialog" ref={pasteDialog} aria-labelledby="paste-heading">
       <form onSubmit={applyPastedLyrics}>
         <h2 id="paste-heading">Dán lời cả bài hát</h2>
         <p className="secondary">Mỗi dòng sẽ tự tách thành 1 câu để bạn bấm phím M gán nhịp nhanh.</p>

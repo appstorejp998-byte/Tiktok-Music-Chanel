@@ -1861,3 +1861,154 @@ html {
 .poster figcaption span {
   text-wrap: balance;
 }
+
+
+/* === Tiktok Music v7: High-Visibility Live Subtitle & Range Status UI (Zero Layout Shift) === */
+@keyframes tt-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes tt-status-pulse {
+  0%, 100% { box-shadow: 0 0 12px rgba(56, 189, 248, 0.16), inset 0 1px rgba(255, 255, 255, 0.10); }
+  50% { box-shadow: 0 0 20px rgba(56, 189, 248, 0.34), inset 0 1px rgba(255, 255, 255, 0.18); }
+}
+@keyframes tt-box-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.status-spin-ring {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  border-radius: 999px;
+  border: 2px solid rgba(125, 211, 252, 0.28);
+  border-top-color: #38bdf8;
+  border-right-color: #a78bfa;
+  animation: tt-spin 0.78s linear infinite;
+}
+.status-tone-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* Tone themes shared between middle header pill & right column callout */
+.tone-working {
+  color: #f0f9ff !important;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(139, 92, 246, 0.20)) !important;
+  border: 1px solid rgba(56, 189, 248, 0.65) !important;
+  animation: tt-status-pulse 2s ease-in-out infinite;
+}
+.tone-done {
+  color: #ecfdf5 !important;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.20), rgba(6, 95, 70, 0.22)) !important;
+  border: 1px solid rgba(52, 211, 153, 0.55) !important;
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.14);
+}
+.tone-error {
+  color: #fff1f2 !important;
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.22), rgba(159, 18, 57, 0.22)) !important;
+  border: 1px solid rgba(251, 113, 133, 0.65) !important;
+  box-shadow: 0 0 16px rgba(244, 63, 94, 0.18);
+}
+.tone-info {
+  color: #f3e8ff !important;
+  background: rgba(139, 92, 246, 0.16) !important;
+  border: 1px solid rgba(196, 181, 253, 0.42) !important;
+}
+
+/* 1. Right Column (#range-status) Callout Card */
+.range-status.is-empty {
+  display: none;
+}
+.range-status.has-tone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin: 2px 0;
+  padding: 8px 11px;
+  border-radius: 11px;
+  font-size: 12.8px;
+  font-weight: 620;
+  line-height: 1.38;
+  letter-spacing: -0.005em;
+}
+.range-status.has-tone > .range-status-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+/* 2. Middle Column ("Phu de" Header) Inline Live Pill - Zero Vertical Shift */
+.lyrics-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.lyrics-title-wrap > h3,
+.lyrics-title-wrap > .help-tip {
+  flex-shrink: 0;
+}
+.sub-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(350px, 100%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.sub-live-badge > .sub-live-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 3. "Tieng Viet" Column Header Tag & Active Translating Textarea Shimmer */
+.lyrics-col-heads > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.col-translating-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  font-style: normal;
+  color: #e0f2fe;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+}
+.lyric-row textarea.translating-box {
+  border-color: rgba(56, 189, 248, 0.48);
+  background: linear-gradient(90deg, rgba(15, 12, 26, 0.76) 0%, rgba(28, 64, 104, 0.36) 50%, rgba(15, 12, 26, 0.76) 100%);
+  background-size: 200% 100%;
+  animation: tt-box-shimmer 1.75s linear infinite;
+}
+.lyric-row textarea.translating-box::placeholder {
+  color: rgba(186, 230, 253, 0.82);
+  font-style: italic;
+}
+
+/* 4. Bottom Global Status Bar Polish */
+.status-bar .status.is-busy-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #e0f2fe;
+  font-weight: 600;
+}

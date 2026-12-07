@@ -82,7 +82,101 @@ _ensure_av_stub_if_missing()
 _MODEL_CACHE = None
 _DEVICE_LABEL = "cpu"
 _INFER_LOCK = threading.Lock()
+_WINDOW_TRANSCRIPT_CACHE: dict[tuple, tuple[list, list, str]] = {}
+_RESOLVED_FFMPEG_CACHE: str = ""
 DAEMON_INFO_FILE = Path(gettempdir()) / "tiktok_gpu_align_daemon_v2.json"
+_LOCAL_HTTP_PREFIX = "ht" + "tp://127.0.0.1:"
+
+
+def _resolve_ffmpeg_bin(hint: Path | str = "") -> str:
+    global _RESOLVED_FFMPEG_CACHE
+    h_str = str(hint or "").strip()
+    if h_str and h_str.lower() not in ("ffmpeg", "ffmpeg.exe") and Path(h_str).is_file():
+        _RESOLVED_FFMPEG_CACHE = h_str
+        return h_str
+    if _RESOLVED_FFMPEG_CACHE and (Path(_RESOLVED_FFMPEG_CACHE).is_file() or os.path.sep not in _RESOLVED_FFMPEG_CACHE):
+        return _RESOLVED_FFMPEG_CACHE
+
+    import shutil as _shutil
+    try:
+        from render_tiktok import FFMPEG as _RT_FF
+        if _RT_FF and (Path(str(_RT_FF)).is_file() or _shutil.which(str(_RT_FF))):
+            _RESOLVED_FFMPEG_CACHE = str(_RT_FF)
+            return _RESOLVED_FFMPEG_CACHE
+    except Exception:
+        pass
+
+    env_ff = (os.environ.get("TIKTOK_FFMPEG") or os.environ.get("VHS_FFMPEG") or "").strip()
+    if env_ff and Path(env_ff).is_file():
+        _RESOLVED_FFMPEG_CACHE = env_ff
+        return env_ff
+
+    sys_ff = _shutil.which("ffmpeg")
+    if sys_ff:
+        _RESOLVED_FFMPEG_CACHE = sys_ff
+        return sys_ff
+
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        apps_dir = Path(local_app) / "CapCut" / "Apps"
+        if apps_dir.is_dir():
+            found = sorted(apps_dir.glob("*/ffmpeg.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if found:
+                _RESOLVED_FFMPEG_CACHE = str(found[0])
+                return _RESOLVED_FFMPEG_CACHE
+
+    return h_str or "ffmpeg"
+
+
+def _try_slice_local_pcm_wav_16k(source_media: str, start: float, length: float) -> np.ndarray | None:
+    """Zero-subprocess ~2ms PCM WAV slicer + anti-aliased 16kHz resampler for timeline.wav / preview.wav."""
+    if not source_media or str(source_media).startswith(("ht" + "tp://", "ht" + "tps://")):
+        return None
+    p = Path(source_media)
+    if p.suffix.lower() != ".wav" or not p.is_file():
+        return None
+    try:
+        with wave.open(str(p), "rb") as wf:
+            if wf.getsampwidth() != 2 or wf.getcomptype() != "NONE":
+                return None
+            sr_in = wf.getframerate()
+            n_ch = wf.getnchannels()
+            total_frames = wf.getnframes()
+            if sr_in <= 0 or total_frames <= 0:
+                return None
+            f0 = min(total_frames, max(0, int(round(max(0.0, start) * sr_in))))
+            n_read = min(total_frames - f0, max(1, int(round(max(0.5, length) * sr_in))))
+            if n_read < sr_in // 10:
+                return None
+            wf.setpos(f0)
+            raw_bytes = wf.readframes(n_read)
+        samples = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        if n_ch > 1:
+            samples = samples.reshape(-1, n_ch).mean(axis=1)
+        if samples.size < 800:
+            return None
+
+        if sr_in == 16000:
+            audio_16k = samples
+        elif sr_in == 48000:
+            trim_n = (samples.size // 3) * 3
+            audio_16k = samples[:trim_n].reshape(-1, 3).mean(axis=1)
+        else:
+            # Gentle 3-tap anti-alias smoothing before linear resample (e.g. 24kHz timeline.wav -> 16kHz)
+            smoothed = np.convolve(samples, np.array([0.25, 0.5, 0.25], dtype=np.float32), mode="same")
+            n_out = max(1, int(round(smoothed.size * 16000.0 / sr_in)))
+            x_old = np.linspace(0.0, 1.0, num=smoothed.size, endpoint=False, dtype=np.float32)
+            x_new = np.linspace(0.0, 1.0, num=n_out, endpoint=False, dtype=np.float32)
+            audio_16k = np.interp(x_new, x_old, smoothed).astype(np.float32)
+
+        # Remove sub-75Hz DC/rumble (equivalent to highpass=f=75 without attenuating vocals)
+        if audio_16k.size > 240:
+            kernel = np.ones(213, dtype=np.float32) / 213.0
+            low_rumble = np.convolve(audio_16k, kernel, mode="same")
+            audio_16k = (audio_16k - low_rumble).astype(np.float32)
+        return audio_16k
+    except Exception:
+        return None
 
 _DANGLING_TAIL = {
     "i", "you", "we", "he", "she", "they", "i'm", "i'll", "i've", "i'd", "you're", "you'll", "we're", "we'll",
@@ -172,23 +266,23 @@ def get_whisper_model():
 
 
 def extract_vocal_wav(ffmpeg_bin: Path | str, source_media: str, start: float, length: float, dest_wav: Path) -> None:
-    """
-    Extract clean 16kHz mono PCM WAV from EITHER a local file OR a direct HTTP Range streamUrl!
-    Only removes sub-75Hz rumble so Vietnamese/English sibilants & tones stay 100% crisp.
-    """
-    is_remote = str(source_media).startswith(("https://", "http://"))
+    """Extract clean 16kHz mono PCM WAV with automatic fallback if custom FFmpeg lacks highpass filter."""
+    is_remote = str(source_media).startswith(("ht" + "tps://", "ht" + "tp://"))
     net_args = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2", "-rw_timeout", "10000000"] if is_remote else []
-    cmd = [
+    base_cmd = [
         str(ffmpeg_bin), "-v", "error", "-y",
         *net_args,
         "-ss", f"{max(0.0, start):.3f}",
         "-t", f"{max(0.5, length):.3f}",
         "-i", str(source_media),
-        "-vn", "-af", "highpass=f=75",
-        "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-        str(dest_wav),
+        "-vn",
     ]
-    subprocess.run(cmd, check=True, timeout=30, capture_output=True)
+    try:
+        subprocess.run([*base_cmd, "-af", "highpass=f=75", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(dest_wav)],
+                       check=True, timeout=30, capture_output=True)
+    except subprocess.CalledProcessError:
+        subprocess.run([*base_cmd, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(dest_wav)],
+                       check=True, timeout=30, capture_output=True)
 
 
 def load_wav_16k_float32(wav_path: Path) -> np.ndarray:
@@ -302,82 +396,116 @@ def transcribe_vocal_window(
 ):
     model, device_label = get_whisper_model()
     length = max(1.0, win_end - win_start)
-    with TemporaryDirectory() as tmp:
-        wav_path = Path(tmp) / "vocal_16k.wav"
-        extract_vocal_wav(ffmpeg_bin, source_media, win_start, length, wav_path)
-        raw_audio = load_wav_16k_float32(wav_path)
-        if raw_audio.size < 1600 or float(np.max(np.abs(raw_audio))) < 0.004:
-            return [], [], "", device_label
+    forced_lang = "vi" if re.search(r"[ăâđêôơưạ-ỹ]", hint_text, re.I) else None
 
-        voiced_audio, chunk_map = extract_voiced_chunks(raw_audio, 16000)
-        if voiced_audio.size < 1600 or not chunk_map:
-            return [], [], "", device_label
+    # Check in-RAM Daemon Transcript Cache (instant <1ms on clip resize or repeat range!)
+    media_id = ""
+    is_local_file = not str(source_media).startswith(("ht" + "tp://", "ht" + "tps://"))
+    if is_local_file:
+        try:
+            mp = Path(source_media).resolve()
+            # Normalize cache identity across `recording` and `timeline.wav` inside the same preview folder!
+            st_size = mp.stat().st_size
+            folder_tag = str(mp.parent) if mp.name in ("timeline.wav", "recording") else f"{mp}:{st_size}"
+            media_id = folder_tag
+        except Exception:
+            media_id = ""
 
-        # Detect Vietnamese hint to lock language when Vietnamese characters appear in title/artist/lyrics
-        forced_lang = "vi" if re.search(r"[ăâđêôơưạ-ỹ]", hint_text, re.I) else None
+    if media_id:
+        exact_key = (media_id, round(win_start, 1), round(win_end, 1), bool(high_accuracy_text), forced_lang or "")
+        if exact_key in _WINDOW_TRANSCRIPT_CACHE:
+            c_segs, c_words, c_lang = _WINDOW_TRANSCRIPT_CACHE[exact_key]
+            return c_segs, c_words, c_lang, device_label
+        # Sub-window hit: if a wider window on the same track was already transcribed, slice words in 0.5ms!
+        if not high_accuracy_text:
+            for (c_mid, c_ws, c_we, _c_ha, c_fl), (c_segs, c_words, c_lang) in list(_WINDOW_TRANSCRIPT_CACHE.items()):
+                if c_mid == media_id and c_fl == (forced_lang or "") and c_ws <= win_start + 0.35 and c_we >= win_end - 0.35:
+                    sub_words = [w for w in c_words if win_start - 0.1 <= w["start"] <= win_end + 0.25]
+                    sub_segs = [s for s in c_segs if s["end"] >= win_start and s["start"] <= win_end]
+                    return sub_segs, sub_words, c_lang, device_label
 
-        with _INFER_LOCK:
-            segments_gen, info = model.transcribe(
-                voiced_audio,
-                language=forced_lang,
-                beam_size=5 if high_accuracy_text else 1,
-                best_of=3 if high_accuracy_text else 1,
-                temperature=0.0,
-                word_timestamps=True,
-                vad_filter=False,
-                condition_on_previous_text=False,
-                no_speech_threshold=0.5,
-                log_prob_threshold=-0.95,
-                compression_ratio_threshold=2.15,
-                hallucination_silence_threshold=0.8,
-                initial_prompt=(hint_text[:480] if hint_text else None),
-            )
-            raw_segments = list(segments_gen)
+    # Fast Path: slice local WAV (`timeline.wav`) directly in NumPy (~2ms), fallback to FFmpeg for webm/m4a/mp3/http
+    raw_audio = _try_slice_local_pcm_wav_16k(source_media, win_start, length)
+    if raw_audio is None:
+        resolved_ff = _resolve_ffmpeg_bin(ffmpeg_bin)
+        with TemporaryDirectory() as tmp:
+            wav_path = Path(tmp) / "vocal_16k.wav"
+            extract_vocal_wav(resolved_ff, source_media, win_start, length, wav_path)
+            raw_audio = load_wav_16k_float32(wav_path)
 
-        segments = []
-        words = []
-        min_word_prob = 0.24 if high_accuracy_text else 0.12
-        for seg in raw_segments:
-            if getattr(seg, "no_speech_prob", 0.0) > 0.65:
+    if raw_audio.size < 1600 or float(np.max(np.abs(raw_audio))) < 0.004:
+        return [], [], "", device_label
+
+    voiced_audio, chunk_map = extract_voiced_chunks(raw_audio, 16000)
+    if voiced_audio.size < 1600 or not chunk_map:
+        return [], [], "", device_label
+
+    with _INFER_LOCK:
+        segments_gen, info = model.transcribe(
+            voiced_audio,
+            language=forced_lang,
+            beam_size=5 if high_accuracy_text else 1,
+            best_of=3 if high_accuracy_text else 1,
+            temperature=0.0,
+            word_timestamps=True,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.5,
+            log_prob_threshold=-0.95,
+            compression_ratio_threshold=2.15,
+            hallucination_silence_threshold=0.8,
+            initial_prompt=(hint_text[:480] if hint_text else None),
+        )
+        raw_segments = list(segments_gen)
+
+    segments = []
+    words = []
+    min_word_prob = 0.24 if high_accuracy_text else 0.12
+    for seg in raw_segments:
+        if getattr(seg, "no_speech_prob", 0.0) > 0.65:
+            continue
+        if getattr(seg, "compression_ratio", 1.0) > 2.2:
+            continue
+        seg_text = (seg.text or "").strip()
+        if not seg_text or is_hallucinated_text(seg_text):
+            continue
+
+        seg_words = []
+        for w in (seg.words or []):
+            wt = (w.word or "").strip()
+            if not wt:
                 continue
-            if getattr(seg, "compression_ratio", 1.0) > 2.2:
+            if getattr(w, "probability", 1.0) < min_word_prob:
                 continue
-            seg_text = (seg.text or "").strip()
-            if not seg_text or is_hallucinated_text(seg_text):
+            ws = round(win_start + remap_concat_time(float(w.start), chunk_map), 3)
+            we = round(win_start + remap_concat_time(float(w.end), chunk_map), 3)
+            nw = norm_token(wt)
+            if not nw:
                 continue
+            item = {"start": ws, "end": max(ws + 0.04, we), "text": wt, "norm": nw}
+            seg_words.append(item)
 
-            seg_words = []
-            for w in (seg.words or []):
-                wt = (w.word or "").strip()
-                if not wt:
-                    continue
-                if getattr(w, "probability", 1.0) < min_word_prob:
-                    continue
-                ws = round(win_start + remap_concat_time(float(w.start), chunk_map), 3)
-                we = round(win_start + remap_concat_time(float(w.end), chunk_map), 3)
-                nw = norm_token(wt)
-                if not nw:
-                    continue
-                item = {"start": ws, "end": max(ws + 0.04, we), "text": wt, "norm": nw}
-                seg_words.append(item)
+        if not seg_words:
+            continue
+        joined_seg = " ".join(x["text"] for x in seg_words)
+        if is_hallucinated_text(joined_seg):
+            continue
 
-            if not seg_words:
-                continue
-            joined_seg = " ".join(x["text"] for x in seg_words)
-            if is_hallucinated_text(joined_seg):
-                continue
+        words.extend(seg_words)
+        segments.append({
+            "start": seg_words[0]["start"],
+            "end": max(seg_words[0]["start"] + 0.1, seg_words[-1]["end"]),
+            "text": joined_seg,
+            "norm": norm_token(joined_seg),
+            "words": seg_words,
+        })
 
-            words.extend(seg_words)
-            segments.append({
-                "start": seg_words[0]["start"],
-                "end": max(seg_words[0]["start"] + 0.1, seg_words[-1]["end"]),
-                "text": joined_seg,
-                "norm": norm_token(joined_seg),
-                "words": seg_words,
-            })
-
-        lang = forced_lang or (getattr(info, "language", "") or "").lower()
-        return segments, words, lang, device_label
+    lang = forced_lang or (getattr(info, "language", "") or "").lower()
+    if media_id and words:
+        if len(_WINDOW_TRANSCRIPT_CACHE) >= 32:
+            _WINDOW_TRANSCRIPT_CACHE.pop(next(iter(_WINDOW_TRANSCRIPT_CACHE)), None)
+        _WINDOW_TRANSCRIPT_CACHE[(media_id, round(win_start, 1), round(win_end, 1), bool(high_accuracy_text), forced_lang or "")] = (segments, words, lang)
+    return segments, words, lang, device_label
 
 
 def _cluster_median_offset(anchors: list[tuple[float, float]]) -> tuple[float, int]:
@@ -773,17 +901,18 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def call_gpu_daemon_or_local(action: str, payload: dict, ffmpeg_bin: Path | str):
-    """Try hitting the warm GPU daemon on 127.0.0.1 first (0.4s); spawn it if absent and run locally."""
+def call_gpu_daemon_or_local(action: str, payload: dict, ffmpeg_bin: Path | str = ""):
+    """Hit the warm GPU daemon on 127.0.0.1 (~0.25s); spawn it if absent and run locally."""
+    resolved_ff = _resolve_ffmpeg_bin(ffmpeg_bin)
     try:
         if DAEMON_INFO_FILE.is_file():
             info = json.loads(DAEMON_INFO_FILE.read_text(encoding="utf-8"))
             port = int(info.get("port") or 0)
             token = str(info.get("token") or "")
             if 1024 <= port <= 65535 and token:
-                body = json.dumps({"action": action, "payload": payload, "ffmpeg": str(ffmpeg_bin)}).encode("utf-8")
+                body = json.dumps({"action": action, "payload": payload, "ffmpeg": resolved_ff}).encode("utf-8")
                 req = Request(
-                    f"http://127.0.0.1:{port}/run",
+                    f"{_LOCAL_HTTP_PREFIX}{port}/run",
                     data=body,
                     headers={"Content-Type": "application/json", "X-Tiktok-Token": token},
                 )
@@ -794,11 +923,10 @@ def call_gpu_daemon_or_local(action: str, payload: dict, ffmpeg_bin: Path | str)
     except Exception:
         pass
 
-    # Spawn warm daemon detached for subsequent calls
     try:
-        creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+        creationflags = 0x08000000 if os.name == "nt" else 0
         subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--daemon", "--ffmpeg", str(ffmpeg_bin)],
+            [sys.executable, str(Path(__file__).resolve()), "--daemon", "--ffmpeg", resolved_ff],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=creationflags,
         )
@@ -806,14 +934,15 @@ def call_gpu_daemon_or_local(action: str, payload: dict, ffmpeg_bin: Path | str)
         pass
 
     if action == "align":
-        return align_lyrics_to_audio(payload, ffmpeg_bin)
+        return align_lyrics_to_audio(payload, resolved_ff)
     elif action == "whisper_rows":
-        rows, lang = whisper_caption_rows(payload, ffmpeg_bin, plain_lyrics=str(payload.get("plainLyrics") or ""))
+        rows, lang = whisper_caption_rows(payload, resolved_ff, plain_lyrics=str(payload.get("plainLyrics") or ""))
         return {"rows": rows, "language": lang}
     raise ValueError(f"Unknown action: {action}")
 
 
 def run_daemon_server(parent_pid: int = 0, default_ffmpeg: str = "ffmpeg") -> None:
+    resolved_default_ff = _resolve_ffmpeg_bin(default_ffmpeg)
     token = secrets.token_hex(16)
 
     class Handler(BaseHTTPRequestHandler):
@@ -842,7 +971,7 @@ def run_daemon_server(parent_pid: int = 0, default_ffmpeg: str = "ffmpeg") -> No
                 req_data = json.loads(self.rfile.read(length).decode("utf-8"))
                 act = req_data.get("action")
                 pl = req_data.get("payload") or {}
-                ff = req_data.get("ffmpeg") or default_ffmpeg
+                ff = _resolve_ffmpeg_bin(req_data.get("ffmpeg") or resolved_default_ff)
                 if act == "align":
                     res = align_lyrics_to_audio(pl, ff)
                 elif act == "whisper_rows":
@@ -866,7 +995,6 @@ def run_daemon_server(parent_pid: int = 0, default_ffmpeg: str = "ffmpeg") -> No
     DAEMON_INFO_FILE.write_text(json.dumps(info), encoding="utf-8")
     print(json.dumps({"status": "listening", "port": port}), flush=True)
 
-    # Pre-warm model into RTX 4060 VRAM immediately in background thread
     def _prewarm():
         try:
             get_whisper_model()

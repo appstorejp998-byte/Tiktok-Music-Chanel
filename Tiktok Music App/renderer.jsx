@@ -3,8 +3,18 @@ import { createRoot } from 'react-dom/client';
 
 const api = window.tiktok;
 
+const geminiModels = [
+  ['gemini-2.5-flash', 'Gemini 2.5 Flash (Khuyên dùng — dịch mượt & nhanh)'],
+  ['gemini-3-flash-preview', 'Gemini 3 Flash Preview (Thế hệ mới, tốc độ cao)'],
+  ['gemini-2.5-pro', 'Gemini 2.5 Pro (Sâu sắc nhất cho nhạc nhiều ẩn dụ)'],
+  ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite (Siêu nhanh, tiết kiệm)']
+];
+
 function Settings({ busy, onPickFolder }) {
   const [configured, setConfigured] = useState(false);
+  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
+  const [customMode, setCustomMode] = useState(false);
+  const [customModelInput, setCustomModelInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const form = useRef();
@@ -41,6 +51,13 @@ function Settings({ busy, onPickFolder }) {
         setMessage('');
         dialog.current.showModal();
         api.geminiConfigured().then(setConfigured).catch(() => setMessage('Không đọc được cài đặt Gemini.'));
+        api.getGeminiModel?.().then(m => {
+          if (!m) return;
+          setGeminiModel(m);
+          const isPreset = geminiModels.some(([id]) => id === m);
+          setCustomMode(!isPreset);
+          if (!isPreset) setCustomModelInput(m);
+        }).catch(() => {});
       }}>Cài đặt Gemini</button>
       <button className="action" type="button" disabled={busy} onClick={() => {
         closePopup();
@@ -56,6 +73,35 @@ function Settings({ busy, onPickFolder }) {
       }}>
         <h2 id="gemini-heading">Cài đặt Gemini</h2>
         <p>{configured ? 'Gemini sẽ dịch những câu còn trống.' : 'Nhập API key từ Google AI Studio để dùng Gemini.'}</p>
+        <label htmlFor="gemini-model">Model dịch &amp; nhận dạng (Google AI Studio API)</label>
+        <select id="gemini-model" value={customMode ? '__custom__' : geminiModel} disabled={saving} onChange={event => {
+          const next = event.target.value;
+          setMessage('');
+          if (next === '__custom__') {
+            setCustomMode(true);
+            setCustomModelInput(prev => prev || geminiModel);
+            return;
+          }
+          setCustomMode(false);
+          setGeminiModel(next);
+          api.saveGeminiModel?.(next)
+            .then(() => setMessage('Đã đổi model dịch sang ' + next + '.'))
+            .catch(err => setMessage(err.message.replace(/^Error invoking remote method '[^']+': Error: /, '')));
+        }}>
+          {geminiModels.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          <option value="__custom__">Nhập mã model API mới / tùy chỉnh…</option>
+        </select>
+        {customMode && <div className="custom-model-row">
+          <input type="text" value={customModelInput} disabled={saving}
+            placeholder="VD: gemini-2.5-flash hoặc mã API mới…"
+            onChange={e => setCustomModelInput(e.target.value)} />
+          <button type="button" className="action mini" disabled={saving || !customModelInput.trim()} onClick={() => {
+            const target = customModelInput.trim();
+            api.saveGeminiModel?.(target)
+              .then(saved => { setGeminiModel(saved); setMessage('Đã lưu mã model tùy chỉnh: ' + saved + ' (tự dự phòng về 2.5-flash nếu API chưa mở).'); })
+              .catch(err => setMessage(err.message.replace(/^Error invoking remote method '[^']+': Error: /, '')));
+          }}>Áp dụng</button>
+        </div>}
         <label htmlFor="gemini-key">{configured ? 'Khóa Gemini API mới' : 'Khóa Gemini API'}</label>
         <input id="gemini-key" name="key" type="password" autoComplete="off" spellCheck={false}
           required disabled={saving} />
@@ -93,15 +139,16 @@ const fallbackTracks = [
 const platformLabels = {
   itunes: 'iTunes', youtube: 'YouTube', spotify: 'Spotify', soundcloud: 'SoundCloud', billboard: 'Billboard', tiktok: 'TikTok'
 };
-const discoverySources = ['itunes', 'spotify', 'soundcloud', 'billboard'];
-const discoveryPreviewCount = 3;
+const discoverySources = ['itunes', 'spotify', 'billboard'];
+const discoveryPreviewCount = 5;
 
-function DiscoveryPanel({ source, songs, market, onMarket, expanded, onExpand, busy, onSelect }) {
+function DiscoveryPanel({ source, songs, market, expanded, onExpand, busy, onSelect, hideDone, isDone }) {
   const label = platformLabels[source];
   const markets = source === 'itunes' ? [...new Set(songs?.map(song => song.chart.market))] : [];
   const selectedMarket = markets.includes(market) ? market : markets[0];
-  const items = selectedMarket ? songs.filter(song => song.chart.market === selectedMarket) : songs;
-  const chart = items?.[0]?.chart;
+  const rawItems = selectedMarket ? songs.filter(song => song.chart.market === selectedMarket) : songs;
+  const items = rawItems && hideDone ? rawItems.filter(song => !isDone(song)) : rawItems;
+  const chart = rawItems?.[0]?.chart;
 
   return <section className="chart-panel" aria-labelledby={'discover-' + source}>
     <div className="chart-panel-head">
@@ -110,43 +157,45 @@ function DiscoveryPanel({ source, songs, market, onMarket, expanded, onExpand, b
         {chart && <p className="secondary">{[chart.source, source !== 'itunes' && chart.market, chart.period].filter(Boolean).join(' · ')}</p>}
       </div>
       <div className="chart-panel-actions">
-        {markets.length > 1 && <label>Thị trường
-          <select value={selectedMarket} onChange={event => onMarket(event.target.value)}>
-            {markets.map(option => <option key={option}>{option}</option>)}
-          </select>
-        </label>}
         {(expanded || items?.length > discoveryPreviewCount) &&
           <button className="action mini" type="button" onClick={onExpand}
             aria-label={expanded ? undefined : 'Xem tất cả bài từ ' + label}>{expanded ? 'Về tất cả nguồn' : 'Xem tất cả'}</button>}
       </div>
     </div>
     <div role="status">
-      {!items && <p className="secondary">Đang tải {label}…</p>}
-      {items?.length === 0 && <p className="secondary">Chưa tải được danh sách {label}.</p>}
+      {!rawItems && <p className="secondary">Đang tải {label}…</p>}
+      {rawItems?.length === 0 && <p className="secondary">Chưa tải được danh sách {label}.</p>}
+      {rawItems?.length > 0 && items?.length === 0 && <p className="secondary">Tất cả bài trong danh sách này đều đã làm.</p>}
     </div>
     {items?.length > 0 && <div className="chart-list">
-      {(expanded ? items : items.slice(0, discoveryPreviewCount)).map(song =>
-        <button className={'chart-row' + (song.chart.rank ? '' : ' unranked')} type="button"
+      {(expanded ? items : items.slice(0, discoveryPreviewCount)).map(song => {
+        const done = isDone(song);
+        return <button className={'chart-row' + (song.chart.rank ? '' : ' unranked')} type="button"
           key={song.lookupUrl || song.url || song.catalogId || song.chart.rank} disabled={busy} onClick={() => onSelect(song)}>
           {song.chart.rank && <b>#{song.chart.rank}</b>}
           <Cover track={song}/><span><strong>{song.title}</strong><small>{song.artist}</small></span>
-          <i>{song.lookupUrl ? 'Tìm bản thu' : 'Chọn'}</i>
-        </button>
-      )}
+          <div className="row-right-meta">
+            {done && <span className="done-badge">✓ Đã làm</span>}
+            <i>{song.lookupUrl ? 'Tìm bản thu' : 'Chọn'}</i>
+          </div>
+        </button>;
+      })}
     </div>}
   </section>;
 }
 
 function cleanSongTitle(title, artist = '') {
   let text = String(title || '').trim();
-  const suffixRe = /\s*(?:[\[(]|\s[|–—-]\s)(?:official\s+)?(?:audio|lyrics?(?:\s+video)?|visualizer|music\s+video|mv|video|hd|4k|hq|remastered)[\])]?\s*$/i;
-  while (suffixRe.test(text)) text = text.replace(suffixRe, '').trim();
+  const noiseRe = /\s*(?:[\[(][^\])]*(?:lyrics?|vietsub|viet\s*sub|sub|pinyin|karaoke|engsub|official|audio|visualizer|music\s*video|mv|hd|4k|hq|remastered|slowed|sped\s*up|tiktok)[^\])]*[\])]|(?:\s+[|–—-]\s+)(?:official\s+)?(?:lyrics?(?:\s*(?:&|\+|and)\s*vietsub)?|vietsub(?:\s*(?:&|\+|and)\s*lyrics?)?|audio|visualizer|music\s*video|mv|video|hd|4k))\s*$/i;
+  while (noiseRe.test(text)) text = text.replace(noiseRe, '').trim();
   if (artist && text.includes(' - ')) {
     const idx = text.indexOf(' - ');
-    const left = text.slice(0, idx).trim().toLowerCase();
+    const left = text.slice(0, idx).trim();
+    const right = text.slice(idx + 3).trim();
     const artistLower = String(artist).trim().toLowerCase();
     const primaryLower = artistLower.split(',')[0].trim();
-    if (left && (left === artistLower || left === primaryLower)) text = text.slice(idx + 3).trim();
+    if (left.toLowerCase() === artistLower || left.toLowerCase() === primaryLower) text = right;
+    else if (right.toLowerCase() === artistLower || right.toLowerCase() === primaryLower) text = left;
   }
   return text || String(title || '').trim();
 }
@@ -181,23 +230,95 @@ const exportModes = [
   ['silent_only', 'Xuất 1 bản không tiếng']
 ];
 const speedOptions = [[0.85, '0.85x Chậm'], [1, '1.0x Gốc'], [1.15, '1.15x Nhanh']];
-const libraryFilters = [['all', 'Tất cả'], ['audio', 'Có nhạc'], ['silent', 'Không tiếng'], ['draft', 'Có bản nháp']];
+const libraryFilters = [['all', 'Tất cả'], ['unposted', 'Chưa đăng'], ['posted', 'Đã đăng'], ['audio', 'Có nhạc'], ['silent', 'Không tiếng'], ['draft', 'Có bản nháp']];
+const normalizeKey = text => String(text || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const DEFAULTS_KEY = 'tiktok_music_defaults_v1';
 function readDefaults() {
   try { return JSON.parse(localStorage.getItem(DEFAULTS_KEY) || '{}') || {}; }
   catch { return {}; }
 }
+const DANGLING_TAIL_WORDS = new Set([
+  'i', 'you', 'we', 'he', 'she', 'they', "i'm", "i'll", "i've", "i'd", "you're", "you'll", "we're", "we'll",
+  'to', 'of', 'in', 'on', 'at', 'for', 'with', 'by', 'from', 'into', 'onto', 'about', 'that', 'which', 'who',
+  'be', 'am', 'is', 'are', 'was', 'were', 'been', 'will', 'would', 'can', 'could', 'should', 'shall', 'may',
+  'might', 'must', 'do', 'does', 'did', 'have', 'has', 'had', 'still', 'just', 'not', "don't", "won't", "can't",
+  'the', 'a', 'an', 'my', 'your', 'our', 'his', 'her', 'their', 'this', 'these', 'those', 'and', 'or', 'but',
+  'ở', 'tại', 'vào', 'đến', 'tới', 'cho', 'của', 'với', 'bằng', 'để', 'mà', 'rằng', 'là', 'sẽ', 'đang', 'đã',
+  'vẫn', 'cứ', 'rất', 'quá', 'những', 'các', 'một', 'mỗi', 'mọi', 'không', 'chẳng', 'chưa', 'đừng', 'hãy'
+]);
+const CLAUSE_HEAD_WORDS = new Set([
+  'and', 'but', 'so', 'or', 'yet', 'because', "'cause", 'cause', 'until', 'till', 'when', 'while', 'where',
+  'if', 'though', 'although', 'unless', 'before', 'after', 'since',
+  'và', 'nhưng', 'nên', 'vì', 'bởi', 'để', 'khi', 'mà', 'dù', 'nếu', 'cho', 'đến', 'còn', 'hoặc', 'hay'
+]);
+const INSEPARABLE_VI_PAIRS = new Set([
+  'ở đây', 'ở đó', 'ở lại', 'ở bên', 'ở cạnh', 'chờ đợi', 'đợi chờ', 'thế giới', 'cho đến', 'đến khi',
+  'lời thề', 'cất lên', 'nhắm mắt', 'xuôi tay', 'ngừng quay', 'bên em', 'bên anh', 'cạnh em', 'cạnh anh',
+  'mãi mãi', 'ngàn năm', 'trái tim', 'nước mắt', 'nụ cười', 'hạnh phúc', 'cô đơn', 'kỷ niệm', 'bầu trời'
+]);
+
 function splitTextMid(text) {
-  const s = (text || '').trim();
-  const breaks = [...s.matchAll(/\s+/g)];
-  const distance = match => Math.abs(match.index + match[0].length / 2 - s.length / 2);
-  const boundary = breaks.sort((a, b) => distance(a) - distance(b))[0];
-  if (!boundary) return [s, ''];
-  return [s.slice(0, boundary.index), s.slice(boundary.index + boundary[0].length)];
+  const s = (text || '').replace(/\s*\r?\n\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return ['', ''];
+  const mid = s.length / 2;
+
+  const punctBreaks = [...s.matchAll(/(?:[,;:–—/?!]|\s+-)\s+|\s+(?=\()/g)]
+    .filter(m => m.index >= s.length * 0.20 && m.index <= s.length * 0.80);
+  if (punctBreaks.length) {
+    const best = punctBreaks.sort((a, b) => Math.abs(a.index - mid) - Math.abs(b.index - mid))[0];
+    const cutIdx = best[0].trim() ? best.index + best[0].trimEnd().length : best.index;
+    const left = s.slice(0, cutIdx).trim();
+    const right = s.slice(cutIdx).trim();
+    if (left.length >= 8 && right.length >= 8) return [left, right];
+  }
+
+  const spaces = [...s.matchAll(/\s+/g)];
+  if (!spaces.length) return [s, ''];
+
+  let bestCut = null;
+  let bestScore = -1e9;
+  for (const m of spaces) {
+    const idx = m.index;
+    const ratio = idx / s.length;
+    if (ratio < 0.24 || ratio > 0.76) continue;
+    const left = s.slice(0, idx).trim();
+    const right = s.slice(idx + m[0].length).trim();
+    if (left.length < 10 || right.length < 10) continue;
+
+    const prevWord = (left.split(/\s+/).at(-1) || '').replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, '').toLowerCase();
+    const nextWord = (right.split(/\s+/)[0] || '').replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, '').toLowerCase();
+    const pair = (prevWord + ' ' + nextWord).trim();
+
+    let score = -Math.abs(ratio - 0.5) * 40;
+    if (CLAUSE_HEAD_WORDS.has(nextWord)) score += 22;
+    if (DANGLING_TAIL_WORDS.has(prevWord)) score -= 65;
+    if (INSEPARABLE_VI_PAIRS.has(pair)) score -= 75;
+    if (prevWord === 'still' && nextWord === 'be') score -= 80;
+    if (score > bestScore) {
+      bestScore = score;
+      bestCut = [left, right];
+    }
+  }
+  if (bestCut) return bestCut;
+
+  const fallback = spaces.sort((a, b) => Math.abs(a.index - mid) - Math.abs(b.index - mid))[0];
+  return [s.slice(0, fallback.index).trim(), s.slice(fallback.index + fallback[0].length).trim()];
 }
+
+function wrapTwoLinesSmart(text, maxSingleLine = 42) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.includes('\n') || raw.length <= maxSingleLine) return raw;
+  const [l1, l2] = splitTextMid(raw);
+  if (!l1 || !l2) return raw;
+  return l1 + '\n' + l2;
+}
+
 const formatTime = seconds => Number.isFinite(seconds) ?
   Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0') : '–';
-const isLineTooLong = text => (text || '').length > 55 || (text || '').split(/\r?\n/).length > 2;
+const isLineTooLong = text => {
+  const rows = String(text || '').split(/\r?\n/);
+  return rows.length > 2 || (rows.length === 1 ? rows[0].length > 74 : rows.some(r => r.length > 46));
+};
 const makeLines = (lines = [], nextId) => lines.map(l => ({
   id: nextId(), time: l.time, text: l.text ?? '', translation: '', manualTranslation: false
 }));
@@ -216,15 +337,195 @@ function formatMark(time) {
   const fraction = String(millis % 1000).padStart(3, '0').replace(/0+$/, '');
   return formatTime(Math.floor(millis / 1000)) + (fraction ? ',' + fraction : '');
 }
+function formatFixedMark(time) {
+  if (!Number.isFinite(time) || time < 0) return '0:00.0';
+  const tenths = Math.floor(time * 10);
+  const secs = Math.floor(tenths / 10);
+  return formatTime(secs) + '.' + (tenths % 10);
+}
 
-function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragging, onRecording, disabled, unavailable, player, onClock, speed, children }) {
+let sharedAudioCtx = null;
+const audioNodeCache = new WeakMap();
+
+function getAudioAnalyser(el) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !el) return null;
+  const src = el.currentSrc || el.src || '';
+  if (/^https?:\/\//i.test(src)) return null;
+  if (!sharedAudioCtx) sharedAudioCtx = new AC();
+  let bundle = audioNodeCache.get(el);
+  if (!bundle) {
+    const source = sharedAudioCtx.createMediaElementSource(el);
+    const analyser = sharedAudioCtx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.82;
+    source.connect(analyser);
+    analyser.connect(sharedAudioCtx.destination);
+    bundle = { audioCtx: sharedAudioCtx, analyser, data: new Uint8Array(analyser.frequencyBinCount) };
+    audioNodeCache.set(el, bundle);
+  }
+  return bundle;
+}
+
+function NeonRibbonWaveCanvas({ audioRef, active }) {
+  const canvasRef = useRef(null);
+  const energyRef = useRef({ bass: 0, mid: 0, high: 0 });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    let bundle = null;
+    if (active && audioRef?.current) {
+      try {
+        bundle = getAudioAnalyser(audioRef.current);
+        if (bundle?.audioCtx.state === 'suspended') {
+          bundle.audioCtx.resume().catch(() => {});
+        }
+      } catch {}
+    }
+
+    let phase = 0;
+    const strands = [
+      { freq: 1.8, speed: 1.35, amp: 0.95, offset: 0.0, width: 2.2, alpha: 0.92 },
+      { freq: 2.4, speed: -1.05, amp: 0.78, offset: 1.1, width: 1.8, alpha: 0.80 },
+      { freq: 3.1, speed: 1.65, amp: 0.64, offset: 2.3, width: 1.5, alpha: 0.72 },
+      { freq: 1.4, speed: -0.85, amp: 0.85, offset: 3.6, width: 1.6, alpha: 0.65 },
+      { freq: 3.8, speed: 1.20, amp: 0.48, offset: 4.7, width: 1.2, alpha: 0.58 },
+      { freq: 2.8, speed: -1.45, amp: 0.56, offset: 5.4, width: 1.2, alpha: 0.50 },
+      { freq: 4.5, speed: 0.95, amp: 0.36, offset: 0.7, width: 1.0, alpha: 0.42 }
+    ];
+
+    const draw = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.clientWidth || 800;
+      const h = canvas.clientHeight || 76;
+      const cw = Math.round(w * dpr);
+      const ch = Math.round(h * dpr);
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const midY = h / 2;
+      let targetBass = 0.06;
+      let targetMid = 0.05;
+      let targetHigh = 0.04;
+
+      if (active) {
+        let gotFFT = false;
+        if (bundle) {
+          bundle.analyser.getByteFrequencyData(bundle.data);
+          let bSum = 0, mSum = 0, hSum = 0;
+          for (let i = 1; i <= 10; i++) bSum += bundle.data[i];
+          for (let i = 11; i <= 42; i++) mSum += bundle.data[i];
+          for (let i = 43; i <= 96; i++) hSum += bundle.data[i];
+          if (bSum + mSum + hSum > 25) {
+            gotFFT = true;
+            targetBass = Math.min(1, (bSum / (10 * 255)) * 1.25);
+            targetMid = Math.min(1, (mSum / (32 * 255)) * 1.35);
+            targetHigh = Math.min(1, (hSum / (54 * 255)) * 1.45);
+          }
+        }
+        if (!gotFFT) {
+          targetBass = 0.48 + 0.32 * Math.abs(Math.sin(phase * 1.7));
+          targetMid = 0.42 + 0.30 * Math.abs(Math.cos(phase * 2.3 + 0.8));
+          targetHigh = 0.35 + 0.28 * Math.abs(Math.sin(phase * 3.1 + 1.9));
+        }
+      }
+
+      const e = energyRef.current;
+      e.bass += (targetBass - e.bass) * (active ? 0.28 : 0.12);
+      e.mid += (targetMid - e.mid) * (active ? 0.26 : 0.12);
+      e.high += (targetHigh - e.high) * (active ? 0.24 : 0.12);
+
+      phase += active ? (0.042 + e.bass * 0.045) : 0.012;
+
+      const prevComp = ctx.globalCompositeOperation;
+      ctx.globalCompositeOperation = 'lighter';
+
+      const strokeGrad = ctx.createLinearGradient(0, 0, w, 0);
+      strokeGrad.addColorStop(0.0, 'rgba(37, 99, 235, 0.15)');
+      strokeGrad.addColorStop(0.15, 'rgba(56, 189, 248, 0.95)');
+      strokeGrad.addColorStop(0.38, 'rgba(139, 92, 246, 0.95)');
+      strokeGrad.addColorStop(0.52, 'rgba(244, 114, 182, 0.98)');
+      strokeGrad.addColorStop(0.68, 'rgba(167, 139, 250, 0.95)');
+      strokeGrad.addColorStop(0.85, 'rgba(56, 189, 248, 0.95)');
+      strokeGrad.addColorStop(1.0, 'rgba(37, 99, 235, 0.15)');
+
+      const glowH = Math.max(6, (e.bass * 0.65 + e.mid * 0.35) * (h * 0.65));
+      const bgGlow = ctx.createRadialGradient(w * 0.5, midY, 2, w * 0.5, midY, w * 0.46);
+      bgGlow.addColorStop(0, `rgba(192, 132, 252, ${active ? 0.22 : 0.07})`);
+      bgGlow.addColorStop(0.5, `rgba(56, 189, 248, ${active ? 0.12 : 0.04})`);
+      bgGlow.addColorStop(1, 'rgba(14, 11, 28, 0)');
+      ctx.fillStyle = bgGlow;
+      ctx.fillRect(0, midY - glowH, w, glowH * 2);
+
+      const maxAmp = (h * 0.44) * Math.min(1.08, 0.16 + e.bass * 0.55 + e.mid * 0.38);
+      const stepX = Math.max(4, Math.floor(w / 150));
+
+      for (let s = 0; s < strands.length; s++) {
+        const st = strands[s];
+        ctx.beginPath();
+        ctx.lineWidth = st.width;
+        ctx.strokeStyle = strokeGrad;
+        ctx.globalAlpha = active ? st.alpha : st.alpha * 0.42;
+
+        for (let x = 0; x <= w; x += stepX) {
+          const u = x / w;
+          const windowEnv = Math.pow(Math.sin(Math.PI * u), 1.35);
+          const w1 = Math.sin(u * Math.PI * 2 * st.freq + phase * st.speed + st.offset);
+          const w2 = 0.52 * Math.sin(u * Math.PI * 2 * (st.freq * 2.15) - phase * st.speed * 0.72 + s * 0.9);
+          const w3 = (0.28 * e.high) * Math.cos(u * Math.PI * 2 * (st.freq * 3.7) + phase * 1.9);
+          const y = midY + (w1 + w2 + w3) * (maxAmp * st.amp * 0.62) * windowEnv;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = prevComp;
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    draw();
+    return () => cancelAnimationFrame(rafId);
+  }, [active, audioRef]);
+
+  return <canvas ref={canvasRef} className={'neon-ribbon-canvas' + (active ? ' is-active' : '')} aria-hidden="true" />;
+}
+
+function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragging, onRecording, disabled, unavailable, player, onClock, speed, visualizerAudio, visualizerPlaying, fullPlaying, onFullPlaying, volume, onVolume, clipControls, children }) {
   const [recording, setRecording] = useState(null);
+  const [streamData, setStreamData] = useState(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [cursor, setCursor] = useState(0);
   const [draft, setDraft] = useState(null);
   const rail = useRef();
+  const cursorRef = useRef();
   const drag = useRef(null);
+
+  useEffect(() => {
+    if (unavailable) return;
+    let current = true;
+    setStreamData(null);
+    api.streamUrl?.().then(info => {
+      if (!current || !info?.url) return;
+      setStreamData(info);
+      if (info.duration > 0) onDuration(prev => prev > 0 ? prev : info.duration);
+      onRecording(prev => prev || { url: info.url, duration: info.duration || duration || 0, wave: info.wave || '', streaming: !info.cached });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [attempt, unavailable]);
+
   useEffect(() => {
     if (unavailable) return;
     let current = true;
@@ -232,29 +533,51 @@ function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragg
     api.timeline().then(data => {
       if (!current) return;
       setRecording(data);
-      onRecording(data);
       onDuration(data.duration);
-    }).catch(error => {
-      if (current) setError(error.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
+      onRecording(data);
+    }).catch(err => {
+      if (current) setError(err.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
     });
     return () => { current = false; };
   }, [attempt, unavailable, onDuration, onRecording]);
+
   useEffect(() => () => onDragging(false), [onDragging]);
-  useEffect(() => { if (player.current) player.current.playbackRate = speed; }, [recording, player, speed]);
+  useEffect(() => { if (player.current) player.current.playbackRate = speed; }, [recording, streamData, player, speed]);
+
+  useEffect(() => {
+    if (!visualizerPlaying || !duration || !visualizerAudio?.current) return;
+    let rafId = 0;
+    const syncCursor = () => {
+      const el = visualizerAudio.current;
+      if (el && cursorRef.current) {
+        const t = Math.max(0, Math.min(duration, el.currentTime || 0));
+        cursorRef.current.style.left = (t / duration * 100) + '%';
+      }
+      rafId = requestAnimationFrame(syncCursor);
+    };
+    syncCursor();
+    return () => cancelAnimationFrame(rafId);
+  }, [visualizerPlaying, visualizerAudio, duration]);
+
+  const activeMediaUrl = recording?.url || streamData?.url || '';
+  const hasAudioReady = Boolean(activeMediaUrl);
 
   const clamp = (time, min, max) => roundMark(Math.max(min, Math.min(max, time)));
-  const first = draft?.[0] ?? clamp(Number(start) || 0, 0, Math.max(0, duration - 1));
-  const last = draft?.[1] ?? clamp(Number(end) || first + 1, Math.min(duration, first + 1), duration);
-  const percent = time => duration ? time / duration * 100 + '%' : '0%';
+  const effDuration = duration || recording?.duration || streamData?.duration || 0;
+  const first = draft?.[0] ?? clamp(Number(start) || 0, 0, Math.max(0, effDuration - 1));
+  const last = draft?.[1] ?? clamp(Number(end) || first + 1, Math.min(effDuration, first + 1), effDuration);
+  const percent = time => effDuration ? (time / effDuration * 100) + '%' : '0%';
 
   function bounds(index, range) {
-    return index === 0 ? [0, range[1] - 1] : [range[0] + 1, duration];
+    return index === 0 ? [0, range[1] - 1] : [range[0] + 1, effDuration];
   }
 
   function begin(event, index) {
-    if (disabled || event.button !== 0 || drag.current) return;
-    drag.current = { id: event.pointerId, x: event.clientX, width: rail.current.clientWidth,
-      index, initial: [first, last], range: [first, last] };
+    if (disabled || event.button !== 0 || drag.current || effDuration < 1) return;
+    drag.current = {
+      id: event.pointerId, x: event.clientX, width: rail.current.clientWidth,
+      index, initial: [first, last], range: [first, last]
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
     onDragging(true);
   }
@@ -267,12 +590,12 @@ function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragg
     if (index === 2) {
       if (!active.moved && Math.abs(pixels) < 4) return;
       active.moved = true;
-      const offset = clamp(pixels / active.width * duration, -range[0], duration - range[1]);
+      const offset = clamp(pixels / active.width * effDuration, -range[0], effDuration - range[1]);
       range[0] = roundMark(range[0] + offset);
       range[1] = roundMark(range[1] + offset);
     } else {
       const [min, max] = bounds(index, range);
-      range[index] = clamp(range[index] + pixels / active.width * duration, min, max);
+      range[index] = clamp(range[index] + pixels / active.width * effDuration, min, max);
     }
     active.range = range;
     setDraft(range);
@@ -287,16 +610,20 @@ function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragg
     if (!commit) return;
     if (active.index === 2 && !active.moved) {
       const rect = rail.current.getBoundingClientRect();
-      seek(clamp((event.clientX - rect.left) / rect.width * duration, 0, duration), true);
-    } else if (active.range.some((value, index) => value !== active.initial[index])) onCommit(...active.range);
+      seek(clamp((event.clientX - rect.left) / rect.width * effDuration, 0, effDuration), true);
+    } else if (active.range.some((value, index) => value !== active.initial[index])) {
+      onCommit(...active.range);
+    }
   }
 
   function keyMove(event, index) {
     const range = [first, last];
     const [min, max] = bounds(index, range);
     const delta = event.shiftKey ? 5 : 0.5;
-    const values = { ArrowLeft: range[index] - delta, ArrowDown: range[index] - delta,
-      ArrowRight: range[index] + delta, ArrowUp: range[index] + delta, Home: min, End: max };
+    const values = {
+      ArrowLeft: range[index] - delta, ArrowDown: range[index] - delta,
+      ArrowRight: range[index] + delta, ArrowUp: range[index] + delta, Home: min, End: max
+    };
     if (!Object.hasOwn(values, event.key)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -315,23 +642,26 @@ function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragg
 
   return <section className="timeline-panel" aria-labelledby="timeline-heading">
     <div className="timeline-head">
-      <h2 id="timeline-heading">Chọn đoạn</h2>
-      {duration > 0 && <div className="timeline-marks" aria-label="Đoạn đang chọn">
-        <span><small>Bắt đầu</small>{formatMark(first)}</span>
-        <span><small>Kết thúc</small>{formatMark(last)}</span>
-        <span><small>Độ dài</small>{formatMark(last - first)}</span>
+      <div className="timeline-title-row">
+        <h2 id="timeline-heading">Chọn đoạn</h2>
+        {!recording && hasAudioReady && <span className="instant-stream-pill">⚡ Phát trực tiếp tức thì · Đang dựng chi tiết sóng…</span>}
+      </div>
+      {effDuration > 0 && <div className="timeline-marks" aria-label="Đoạn đang chọn">
+        <span><small>Bắt đầu</small>{formatFixedMark(first)}</span>
+        <span><small>Kết thúc</small>{formatFixedMark(last)}</span>
+        <span><small>Độ dài</small>{formatFixedMark(last - first)}</span>
       </div>}
     </div>
-    <div className="timeline-rail" ref={rail}>
-      {recording && <>
-        <div className="timeline-wave" aria-hidden="true"><img src={recording.wave} alt="" /></div>
-        <div className="timeline-cursor" style={{ left: percent(cursor) }} aria-hidden="true"/>
+    <div className="timeline-rail unified-neon-rail" ref={rail}>
+      <NeonRibbonWaveCanvas audioRef={visualizerAudio} active={visualizerPlaying} />
+      {(hasAudioReady || effDuration > 0) && <>
+        <div className="timeline-cursor" ref={cursorRef} style={{ left: percent(cursor) }} aria-hidden="true" />
         <input className="timeline-seek" type="range" aria-label="Tua bản thu"
-          aria-valuetext={formatMark(cursor)} min="0" max={duration} step="0.001" value={cursor}
+          aria-valuetext={formatFixedMark(cursor)} min="0" max={effDuration || 1} step="0.001" value={Math.min(cursor, effDuration || 1)}
           onChange={event => seek(Number(event.target.value), false)}
           onPointerUp={event => {
             const { left, width } = rail.current.getBoundingClientRect();
-            if (width) seek(clamp((event.clientX - left) / width * duration, 0, duration), true);
+            if (width && effDuration) seek(clamp((event.clientX - left) / width * effDuration, 0, effDuration), true);
           }} />
         <div className="timeline-selection" style={{ left: percent(first), width: percent(last - first),
           pointerEvents: disabled ? 'none' : undefined }} aria-hidden="true"
@@ -342,9 +672,9 @@ function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragg
           const [min, max] = bounds(index, [first, last]);
           return <button type="button" key={index} className={'timeline-handle ' + (index ? 'end' : 'start')}
             role="slider" aria-label={index ? 'Mốc kết thúc' : 'Mốc bắt đầu'}
-            aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={formatMark(value)}
-            aria-orientation="horizontal" aria-describedby="timeline-help"
-            disabled={disabled || duration < 1} style={{ left: percent(value) }}
+            aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={formatFixedMark(value)}
+            aria-orientation="horizontal"
+            disabled={disabled || effDuration < 1} style={{ left: percent(value) }}
             onKeyDown={event => keyMove(event, index)}
             onPointerDown={event => begin(event, index)}
             onPointerMove={event => move(event, index)}
@@ -353,35 +683,58 @@ function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragg
             onLostPointerCapture={event => finish(event, false)} />;
         })}
       </>}
-      {!recording && <span className="timeline-empty" role="status">{unavailable ? 'Chọn lại tệp bản thu để hiện sóng nhạc.' :
-        error || 'Đang tải sóng nhạc toàn bài…'}</span>}
+      {!hasAudioReady && effDuration <= 0 && <span className="timeline-empty" role="status">{unavailable ? 'Chọn lại tệp bản thu để hiện sóng nhạc.' :
+        error || 'Đang kết nối luồng nhạc…'}</span>}
     </div>
-    {duration > 0 && <div className="timeline-scale" aria-label="Thời lượng toàn bài">
-      {[0, .25, .5, .75, 1].map(point => <span key={point}>{point === 1 ? formatMark(duration) : formatTime(Math.floor(point * duration))}</span>)}
+    {effDuration > 0 && <div className="timeline-scale" aria-label="Thời lượng toàn bài">
+      {[0, .25, .5, .75, 1].map(point => <span key={point}>{point === 1 ? formatFixedMark(effDuration) : formatTime(Math.floor(point * effDuration))}</span>)}
     </div>}
     <div className="timeline-actions">
-      {recording && <audio ref={player} controls src={recording.url} preload="metadata"
-        aria-label="Nghe toàn bản thu" onPlay={event => onClock(event.currentTarget.currentTime)}
-        onSeeking={event => onClock(event.currentTarget.currentTime)}
-        onTimeUpdate={event => {
-          const time = Math.min(duration, event.currentTarget.currentTime);
-          setCursor(time);
-          onClock(time, false);
-        }}
-        onError={() => setError('Không phát được bản thu toàn bài.')} />}
-      {recording && <button type="button" className="action" disabled={disabled || Boolean(draft) || duration < 1}
-        onClick={() => {
-          const length = Math.max(1, Math.min(last - first, duration));
-          const nextStart = clamp(player.current?.currentTime ?? cursor, 0, duration - length);
-          onCommit(nextStart, roundMark(nextStart + length));
-        }}>Đặt đoạn tại vị trí nghe</button>}
-      {error && <button type="button" className="action" disabled={disabled}
+      {clipControls}
+      {hasAudioReady && <>
+        <audio ref={player} className="sr" src={activeMediaUrl} preload="auto"
+          aria-label="Nghe toàn bản thu"
+          onPlay={event => { onFullPlaying?.(true); onClock(event.currentTarget.currentTime); }}
+          onPause={() => onFullPlaying?.(false)}
+          onEnded={() => onFullPlaying?.(false)}
+          onSeeking={event => onClock(event.currentTarget.currentTime)}
+          onTimeUpdate={event => {
+            const time = Math.min(effDuration || Infinity, event.currentTarget.currentTime);
+            setCursor(time);
+            onClock(time, false);
+          }}
+          onError={() => { if (recording) setError('Không phát được bản thu toàn bài.'); }} />
+        <span className="timeline-sep" aria-hidden="true" />
+        <button type="button" className={'action mini full-play-btn' + (fullPlaying ? ' primary' : '')}
+          onClick={() => {
+            const audio = player.current;
+            if (!audio) return;
+            if (!audio.paused) audio.pause();
+            else audio.play().catch(() => setError('Không phát được bản thu toàn bài.'));
+          }}>
+          {fullPlaying ? '⏸ Toàn bài' : '▶ Toàn bài'}
+        </button>
+        <span className="full-clock">{formatFixedMark(cursor)} / {formatFixedMark(effDuration)}</span>
+        <label className="vol-control" title="Âm lượng nghe thử">
+          <span aria-hidden="true">{volume === 0 ? '🔇' : '🔊'}</span>
+          <input type="range" min="0" max="1" step="0.05" value={volume}
+            aria-label="Âm lượng nghe thử"
+            onChange={e => onVolume?.(Number(e.target.value))} />
+        </label>
+        <button type="button" className="action mini" disabled={disabled || Boolean(draft) || effDuration < 1}
+          onClick={() => {
+            const length = Math.max(1, Math.min(last - first, effDuration));
+            const nextStart = clamp(player.current?.currentTime ?? cursor, 0, effDuration - length);
+            onCommit(nextStart, roundMark(nextStart + length));
+          }}>Đặt đoạn tại đây</button>
+      </>}
+      {error && <button type="button" className="action mini" disabled={disabled}
         onClick={() => { setRecording(null); onRecording(null); setCursor(0); setAttempt(value => value + 1); }}>Thử tải lại sóng</button>}
-      {children}
+      <div className="timeline-right-tools">
+        <span className="shortcut-pill" title="Phím tắt biên tập">[ ] Cắt nhanh · Space Phát · M Gán mốc</span>
+        {children}
+      </div>
     </div>
-    {recording && <p id="timeline-help" className="secondary">
-      Bấm sóng để tua. Kéo vùng tô để dời đoạn. Chọn tay cắt rồi dùng phím mũi tên để chỉnh 0,5 giây, giữ Shift để chỉnh 5 giây.
-    </p>}
   </section>;
 }
 
@@ -463,6 +816,19 @@ function App() {
   const [pasteText, setPasteText] = useState('');
   const pasteDialog = useRef();
   const [queue, setQueue] = useState([]);
+  const queueLoaded = useRef(false);
+  const [postedMap, setPostedMap] = useState({});
+  const [doneItems, setDoneItems] = useState([]);
+  const [localBases, setLocalBases] = useState([]);
+  const [driveSynced, setDriveSynced] = useState(false);
+  const [searchSourceFilter, setSearchSourceFilter] = useState('all');
+  const [hideLongRemix, setHideLongRemix] = useState(true);
+  const [dedupeResults, setDedupeResults] = useState(true);
+  const [showDoneSearch, setShowDoneSearch] = useState(true);
+  const [hideDoneDiscovery, setHideDoneDiscovery] = useState(false);
+  const [loopCut, setLoopCut] = useState(false);
+  const [fullPlaying, setFullPlaying] = useState(false);
+  const [previewVolume, setPreviewVolume] = useState(0.9);
   const [selectedLineIndex, setSelectedLineIndex] = useState(0);
   const [libQuery, setLibQuery] = useState('');
   const [libFilter, setLibFilter] = useState('all');
@@ -505,7 +871,30 @@ function App() {
   const invalidRange = rangeTouched && !validRange;
   const rangeMessage = 'Chọn đoạn dài ít nhất 1 giây trong bản thu.';
 
-  useEffect(() => { api.library().then(setLibrary).catch(error => setStatus(error.message)); }, []);
+  function refreshSyncState() {
+    api.loadSyncState?.().then(data => {
+      if (!data) return;
+      setPostedMap(data.posted || {});
+      setDoneItems(Array.isArray(data.doneItems) ? data.doneItems : []);
+      setLocalBases(Array.isArray(data.localBases) ? data.localBases : []);
+      setDriveSynced(Boolean(data.driveSynced));
+    }).catch(() => {});
+  }
+  useEffect(() => {
+    api.library().then(setLibrary).catch(error => setStatus(error.message));
+    refreshSyncState();
+    api.loadQueue?.().then(data => {
+      if (data?.items?.length) setQueue(data.items);
+      if (data?.driveSynced) setDriveSynced(true);
+      queueLoaded.current = true;
+    }).catch(() => { queueLoaded.current = true; });
+  }, []);
+  useEffect(() => {
+    if (!queueLoaded.current) return;
+    api.saveQueue?.(queue).then(res => {
+      if (res && typeof res.driveSynced === 'boolean') setDriveSynced(res.driveSynced);
+    }).catch(() => {});
+  }, [queue]);
   useEffect(() => {
     let current = true;
     for (const source of discoverySources) {
@@ -696,15 +1085,13 @@ function App() {
       setBackgroundPreviewUrl('');
       setRecording('');
       setSegment(data);
+      if (data.duration > 0) setFullDuration(data.duration);
       const first = data.savedPreview?.start ?? Math.round(data.start * 1000) / 1000;
       const last = data.savedPreview?.end ?? Math.round(data.end * 1000) / 1000;
       setStart(String(first));
       setEnd(String(last));
       navigate(1);
-      if (data.savedPreview) {
-        setPlaying(null);
-        setClip(data.savedPreview);
-      }
+      setPlaying(null);
     });
   }
 
@@ -747,6 +1134,8 @@ function App() {
 
   function resetRangeMode() {
     rangeRevision.current++;
+    gpuSyncRef.current = '';
+    setGpuSyncState({ key: '', status: 'idle', detail: '' });
     editedRanges.current.clear();
     lyricsEdited.current = false;
     setLineUndo([]);
@@ -764,6 +1153,8 @@ function App() {
     setLineUndo([]);
     rangeRevision.current++;
     automaticRange.current = null;
+    gpuSyncRef.current = '';
+    setGpuSyncState({ key: '', status: 'idle', detail: '' });
     setStart(first);
     setEnd(last);
     setRangeTouched(false);
@@ -857,6 +1248,7 @@ function App() {
     lyricsEdited.current = true;
     setCustomLines(previous => previous.map(item => item.id === id ? {
       ...item,
+      isUserAdded: true,
       [field]: value,
       ...(field === 'translation' && { manualTranslation: true })
     } : item));
@@ -886,6 +1278,10 @@ function App() {
     if (!edit) return;
     setLineUndo(previous => previous.slice(0, -1));
     lyricsEdited.current = true;
+    if (edit.snapshot) {
+      setCustomLines(edit.snapshot);
+      return;
+    }
     setCustomLines(previous => {
       if (edit.index !== undefined) {
         const restored = [...previous];
@@ -899,6 +1295,34 @@ function App() {
     });
   }
 
+  function mergeWithNextLine(line) {
+    const idx = customLines.findIndex(l => l.id === line.id);
+    if (idx < 0) return;
+    let nextIdx = idx + 1;
+    while (nextIdx < customLines.length && !customLines[nextIdx].text?.trim() && !customLines[nextIdx].translation?.trim() && !customLines[nextIdx].isUserAdded) {
+      nextIdx++;
+    }
+    if (nextIdx >= customLines.length) {
+      setCaptionStatus('Không có dòng kế tiếp để gộp.');
+      return;
+    }
+    const nextRow = customLines[nextIdx];
+    const joinClean = (a, b) => [String(a || '').replace(/\s*\r?\n\s*/g, ' ').trim(), String(b || '').replace(/\s*\r?\n\s*/g, ' ').trim()].filter(Boolean).join(' ');
+    const mergedOrig = wrapTwoLinesSmart(joinClean(line.text, nextRow.text), 44);
+    const mergedTrans = wrapTwoLinesSmart(joinClean(line.translation, nextRow.translation), 42);
+    setLineUndo(prev => [...prev, { snapshot: customLines }]);
+    lyricsEdited.current = true;
+    setCustomLines(prev => prev
+      .filter((_, i) => i !== nextIdx && !(i > idx && i < nextIdx))
+      .map(item => item.id === line.id ? {
+        ...item,
+        text: mergedOrig,
+        translation: mergedTrans,
+        manualTranslation: item.manualTranslation || nextRow.manualTranslation
+      } : item));
+    setCaptionStatus('Đã gộp liền 2 dòng bị đứt câu (Ctrl+Z để hoàn tác).');
+  }
+
   function addLineAtCurrent() {
     if (!acceptManualLyrics()) return;
     lyricsEdited.current = true;
@@ -906,7 +1330,7 @@ function App() {
     const id = nextLineId();
     setCustomLines(previous => [
       ...previous,
-      { id, time: rawTime, text: '', translation: '', manualTranslation: false }
+      { id, time: rawTime, text: '', translation: '', manualTranslation: false, isUserAdded: true }
     ].sort((a, b) => a.time - b.time));
   }
 
@@ -914,14 +1338,15 @@ function App() {
     const idx = customLines.findIndex(l => l.id === line.id);
     if (idx < 0) return;
     const next = customLines[idx + 1];
-    const nextTime = next
-      ? Math.round(((line.time + next.time) / 2) * 1000) / 1000
-      : Math.round((line.time + 1.5) * 1000) / 1000;
     const [orig1, orig2] = splitTextMid(line.text);
     const [tr1, tr2] = splitTextMid(line.translation);
+    const totalLen = Math.max(1, orig1.length + orig2.length);
+    const ratio = Math.min(0.72, Math.max(0.28, orig1.length / totalLen));
+    const span = next ? Math.max(0.6, next.time - line.time) : 2.6;
+    const nextTime = Math.round((line.time + span * ratio) * 1000) / 1000;
     if (!orig2 || nextTime <= line.time || (next && nextTime >= next.time) ||
         shiftTime(nextTime) <= shiftTime(line.time) || shiftTime(nextTime) >= Number(end)) {
-      setCaptionStatus('Cần ít nhất hai từ và đủ thời gian để tách dòng.');
+      setCaptionStatus('Cần ít nhất hai cụm từ và đủ thời gian để tách câu.');
       return;
     }
     const second = { id: nextLineId(), time: nextTime, text: orig2, translation: tr2, manualTranslation: line.manualTranslation };
@@ -930,6 +1355,104 @@ function App() {
     setCustomLines(previous => previous
       .flatMap(item => item.id === line.id ? [{ ...item, text: orig1, translation: tr1 }, second] : [item])
       .sort((a, b) => a.time - b.time));
+  }
+
+  function splitAllLongLines() {
+    let wrappedCount = 0;
+    let splitCount = 0;
+    const snapshot = customLines;
+    const next = [];
+    for (let i = 0; i < customLines.length; i++) {
+      const line = customLines[i];
+      const inRange = shiftTime(line.time) < Number(end) &&
+        (customLines[i + 1] ? shiftTime(customLines[i + 1].time) : Infinity) > Number(start);
+      const longOrig = isLineTooLong(line.text);
+      const longTrans = !originalVietnamese && isLineTooLong(line.translation);
+      if (inRange && (longOrig || longTrans)) {
+        const plainOrig = String(line.text || '').replace(/\s*\r?\n\s*/g, ' ').trim();
+        const plainTrans = String(line.translation || '').replace(/\s*\r?\n\s*/g, ' ').trim();
+        if (plainOrig.length <= 88 && plainTrans.length <= 88) {
+          const wOrig = plainOrig.length > 44 ? wrapTwoLinesSmart(plainOrig, 44) : plainOrig;
+          const wTrans = !originalVietnamese && plainTrans.length > 40 ? wrapTwoLinesSmart(plainTrans, 40) : plainTrans;
+          if (wOrig !== line.text || wTrans !== line.translation) {
+            wrappedCount++;
+            next.push({ ...line, text: wOrig, translation: wTrans });
+            continue;
+          }
+        }
+        const nextRow = customLines[i + 1];
+        const [orig1, orig2] = splitTextMid(plainOrig);
+        const [tr1, tr2] = splitTextMid(plainTrans);
+        const ratio = Math.min(0.72, Math.max(0.28, orig1.length / Math.max(1, orig1.length + orig2.length)));
+        const span = nextRow ? Math.max(0.6, nextRow.time - line.time) : 2.8;
+        const nextTime = Math.round((line.time + span * ratio) * 1000) / 1000;
+        if (orig2 && nextTime > line.time && (!nextRow || nextTime < nextRow.time) && shiftTime(nextTime) < Number(end)) {
+          splitCount++;
+          next.push({ ...line, text: wrapTwoLinesSmart(orig1, 44), translation: wrapTwoLinesSmart(tr1, 40) });
+          next.push({ id: nextLineId(), time: nextTime, text: wrapTwoLinesSmart(orig2, 44), translation: wrapTwoLinesSmart(tr2, 40), manualTranslation: line.manualTranslation });
+          continue;
+        }
+      }
+      next.push(line);
+    }
+    if (!wrappedCount && !splitCount) {
+      setCaptionStatus('Các câu đã vừa khung 2 dòng, không cần tách thêm.');
+      return;
+    }
+    setLineUndo(prev => [...prev, { snapshot }]);
+    lyricsEdited.current = true;
+    setCustomLines(next.sort((a, b) => a.time - b.time));
+    setCaptionStatus(`Đã căn gọn ${wrappedCount + splitCount} câu dài (Ctrl+Z nếu muốn hoàn tác).`);
+  }
+
+  function copyClipTimestamps() {
+    const title = displayTitle.trim() || segment?.title || '';
+    const artist = displayArtist.trim() || segment?.artist || '';
+    const first = Number(start);
+    const last = Number(end);
+    const dur = Number.isFinite(first) && Number.isFinite(last) ? Math.max(0, last - first) : 0;
+    const text = [
+      [title, artist].filter(Boolean).join(' - '),
+      `Mốc giây: ${formatMark(first)} → ${formatMark(last)} (Độ dài: ${formatMark(dur)})`
+    ].filter(Boolean).join('\n');
+    navigator.clipboard.writeText(text)
+      .then(() => setStatus('Đã chép mốc giây (.txt).'))
+      .catch(() => setStatus('Không chép được vào bộ nhớ tạm.'));
+  }
+
+  const doneKeySet = React.useMemo(() => {
+    const set = new Set();
+    const add = value => { const k = normalizeKey(value); if (k.length >= 3) set.add(k); };
+    for (const base of localBases) add(base);
+    for (const file of library) add(file.name.replace(/(?: - (?:VHS|Tiktok Music|Tiktok))?(?: - co nhac)?\.mp4$/i, ''));
+    for (const item of doneItems) {
+      if (item?.base) add(item.base);
+      if (item?.title) add(item.title + ' ' + (item.artist || ''));
+    }
+    return set;
+  }, [localBases, library, doneItems]);
+
+  function isSongDone(song) {
+    if (!song) return false;
+    const rawTitle = cleanSongTitle(song.source === 'youtube' ? (song.videoTitle || song.title) : song.title, song.artist);
+    const kFull = normalizeKey(rawTitle + ' ' + (song.artist || ''));
+    const kTitle = normalizeKey(rawTitle);
+    if (!kTitle || kTitle.length < 3) return false;
+    if (doneKeySet.has(kFull) || doneKeySet.has(kTitle)) return true;
+    for (const key of doneKeySet) {
+      if (key.includes(kTitle) && (!song.artist || key.includes(normalizeKey(String(song.artist).split(',')[0])))) return true;
+    }
+    return false;
+  }
+
+  function togglePosted(file) {
+    const base = file.name.replace(/(?: - co nhac)?\.mp4$/i, '');
+    const nextVal = !postedMap[base];
+    api.setPosted?.(file.name, nextVal).then(res => {
+      if (res?.posted) setPostedMap(res.posted);
+      if (typeof res?.driveSynced === 'boolean') setDriveSynced(res.driveSynced);
+      setStatus(nextVal ? 'Đã đánh dấu video là Đã đăng.' : 'Đã chuyển video về Chưa đăng.');
+    }).catch(err => setStatus(err.message));
   }
 
   function applyPastedLyrics(event) {
@@ -978,12 +1501,42 @@ function App() {
     const revision = rangeRevision.current;
     const timeFor = time => Math.max(0, Math.round((time + offset) * 1000) / 1000);
     report('Đang dịch lời sang tiếng Việt…');
-    const payload = linesSource.map(item => ({ ...item, time: timeFor(item.time) }));
+    const sentTimeById = new Map(linesSource.map(item => [item.id, timeFor(item.time)]));
+    const payload = linesSource.map(item => ({ ...item, time: sentTimeById.get(item.id) }));
     const translated = await api.translate(first, last, {}, false, offset, payload, captionData);
     if (revision !== rangeRevision.current) return;
-    const translations = new Map(translated.map(item => [item.time, item.text]));
+    const exactTransMap = new Map(translated.map(item => [Number(item.time), item.text]));
+    const normTextTransMap = new Map();
+    for (const srcItem of payload) {
+      const trTxt = exactTransMap.get(Number(srcItem.time));
+      const nk = normalizeKey(srcItem.text);
+      if (trTxt && nk) normTextTransMap.set(nk, trTxt);
+    }
+    const lookupTranslation = item => {
+      const origSent = sentTimeById.get(item.id);
+      if (origSent !== undefined && exactTransMap.has(Number(origSent))) return exactTransMap.get(Number(origSent));
+      const curT = Number(timeFor(item.time));
+      if (exactTransMap.has(curT)) return exactTransMap.get(curT);
+      const nk = normalizeKey(item.text);
+      if (nk && normTextTransMap.has(nk)) return normTextTransMap.get(nk);
+      for (const [kTime, valText] of exactTransMap.entries()) {
+        if (Math.abs(kTime - curT) < 0.48) return valText;
+      }
+      return undefined;
+    };
+    const translations = {
+      size: exactTransMap.size,
+      get(targetTime) {
+        const t = Number(targetTime);
+        if (exactTransMap.has(t)) return exactTransMap.get(t);
+        for (const [kTime, valText] of exactTransMap.entries()) {
+          if (Math.abs(kTime - t) < 0.48) return valText;
+        }
+        return undefined;
+      }
+    };
     setCustomLines(previous => previous.map(item => {
-      const matched = translations.get(timeFor(item.time));
+      const matched = lookupTranslation(item);
       if (matched && !item.manualTranslation && (replaceAutomatic || !item.translation.trim())) {
         return { ...item, translation: matched };
       }
@@ -1006,6 +1559,113 @@ function App() {
       });
   }
 
+  const [gpuSyncState, setGpuSyncState] = useState({ key: '', status: 'idle', detail: '' });
+  const gpuSyncRef = useRef('');
+
+  const hasHallucinationSpam = rows => Array.isArray(rows) && rows.some(l =>
+    /ghiền\s*mì\s*gõ|subscribe\s*cho\s*kênh|bỏ\s*lỡ\s*những\s*video|amara\.org/i.test(String(l?.text || ''))
+  );
+
+  async function runGpuSync(manual = false) {
+    const range = cut(manual ? setCaptionStatus : () => {});
+    if (!range || recordingMissing) return;
+    const [first, last] = range;
+    const poisoned = hasHallucinationSpam(excerpt);
+    if (poisoned || (manual && !excerpt.length)) {
+      loadCaptions('auto');
+      return;
+    }
+    const rangeKey = `${first}-${last}`;
+    const revision = rangeRevision.current;
+    gpuSyncRef.current = rangeKey;
+    setGpuSyncState({ key: rangeKey, status: 'syncing', detail: '⚡ Đang tự động khớp giọng hát trên GPU…' });
+    if (manual) setCaptionStatus('⚡ Đang căn khớp mốc phụ đề theo giọng hát trên GPU…');
+
+    try {
+      const snapshot = customLines;
+      const payloadLines = customLines.map(item => ({ ...item, time: shiftTime(item.time) }));
+      const res = await api.alignCaptions?.(first, last, payloadLines, false);
+      if (revision !== rangeRevision.current) return;
+
+      if (res?.pendingAudio) {
+        gpuSyncRef.current = '';
+        setGpuSyncState({ key: '', status: 'idle', detail: '' });
+        return;
+      }
+      if (!manual && lyricsEdited.current) {
+        setGpuSyncState({ key: rangeKey, status: 'idle', detail: 'Bạn đã sửa tay nên giữ nguyên mốc.' });
+        return;
+      }
+      if (!res?.aligned || !Array.isArray(res.lines) || !res.lines.length) {
+        const msg = res?.reason || 'Giữ nguyên mốc phụ đề hiện tại.';
+        setGpuSyncState({ key: rangeKey, status: 'idle', detail: msg });
+        if (manual) setCaptionStatus(msg);
+        return;
+      }
+
+      if (manual) setLineUndo(prev => [...prev, { snapshot }]);
+
+      if (!res.reselected) {
+        const timeById = new Map(res.lines.filter(r => r.id).map(r => [r.id, Number(r.time)]));
+        setCustomLines(prev => prev
+          .map((item, idx) => {
+            const nextT = timeById.has(item.id) ? timeById.get(item.id) : Number(res.lines[idx]?.time ?? item.time);
+            return { ...item, time: Number.isFinite(nextT) ? nextT : item.time };
+          })
+          .sort((a, b) => a.time - b.time));
+        setLyricOffset(0);
+        if (!originalVietnamese) {
+          automaticRange.current = null;
+        }
+      } else {
+        let builtLines = [];
+        setCustomLines(prev => {
+          const prevTrans = new Map();
+          for (const item of prev) {
+            const k = normalizeKey(item.text);
+            if (k && item.translation?.trim()) prevTrans.set(k, { tr: item.translation, manual: item.manualTranslation });
+          }
+          builtLines = res.lines.map(row => {
+            const hit = prevTrans.get(normalizeKey(row.text));
+            return {
+              id: nextLineId(),
+              time: Number(row.time) || 0,
+              text: row.text ?? '',
+              translation: row.translation || hit?.tr || '',
+              manualTranslation: Boolean(row.manualTranslation || hit?.manual)
+            };
+          }).sort((a, b) => a.time - b.time);
+          return builtLines;
+        });
+        setLyricOffset(0);
+        if (res.originalVietnamese) {
+          setCaptions(prev => ({ ...(prev || {}), captionRange: [first, last], originalVietnamese: true }));
+        } else if (!originalVietnamese) {
+          automaticRange.current = null;
+          setTimeout(() => {
+            if (revision !== rangeRevision.current) return;
+            const needTr = builtLines.some(l => l.text.trim() && !l.translation.trim() && l.time < last);
+            if (needTr) {
+              translateRange(first, last, builtLines, setCaptionStatus).catch(() => {});
+            }
+          }, 60);
+        }
+      }
+
+      const off = Number(res.offset) || 0;
+      const offText = Math.abs(off) >= 0.05 ? ` (bù ${off > 0 ? '+' : ''}${off.toFixed(2)}s)` : ' (chuẩn từng câu)';
+      const devText = res.device ? ` · ${res.device}` : '';
+      const summary = `⚡ Đã tự khớp giọng GPU${offText}`;
+      setGpuSyncState({ key: rangeKey, status: 'synced', detail: summary + devText });
+      if (manual) setCaptionStatus(summary + '.');
+    } catch (err) {
+      if (revision !== rangeRevision.current) return;
+      const cleanMsg = (err?.message || '').replace(/^Error invoking remote method '[^']+': Error: /, '');
+      setGpuSyncState({ key: rangeKey, status: 'idle', detail: cleanMsg });
+      if (manual) setCaptionStatus(cleanMsg || 'Chưa căn khớp được bằng GPU.');
+    }
+  }
+
   function loadCaptions(source, translationOnly = false) {
     const range = cut(setCaptionStatus);
     if (!range || pending.current || recordingMissing) return;
@@ -1018,6 +1678,7 @@ function App() {
     const progress = {
       auto: 'Đang lấy lời cho đoạn đã chọn…',
       youtube: 'Đang lấy phụ đề YouTube…',
+      whisper: '⚡ Đang tách giọng hát & khớp mốc từng từ bằng GPU (faster-whisper)…',
       audio: 'Đang chuẩn bị âm thanh và chép lời bằng Gemini…',
       video: 'Đang tải video và đọc chữ trong hình bằng Gemini…'
     };
@@ -1040,6 +1701,13 @@ function App() {
           setCaptions(data);
           setLineUndo([]);
           setCustomLines(lines);
+          if (metadata.gpuAligned) {
+            const rKey = `${range[0]}-${range[1]}`;
+            const off = Number(metadata.gpuOffset) || 0;
+            const offTxt = Math.abs(off) >= 0.05 ? ` (bù ${off > 0 ? '+' : ''}${off.toFixed(2)}s)` : ' (chuẩn từng câu)';
+            gpuSyncRef.current = rKey;
+            setGpuSyncState({ key: rKey, status: 'synced', detail: `⚡ Đã tự khớp giọng GPU${offTxt}` });
+          }
           setLyricOffset(0);
           setSelectedLineIndex(0);
         }
@@ -1171,6 +1839,7 @@ function App() {
       setStatus(output.warning || (output.reviewedTranslations?.length
         ? 'Đã xuất video và cập nhật bản dịch sau khi rà.' : 'Đã xuất video.'));
       setLibrary(await api.library());
+      refreshSyncState();
     });
   }
 
@@ -1234,6 +1903,7 @@ function App() {
   }
   const audioOnly = Boolean((segment?.youtubeId || segment?.recordingUrl) && !customLines.some(line => line.text.trim()));
   const excerpt = captionsStale ? [] : customLines.filter((line, index, lines) =>
+    (Boolean(line.text?.trim()) || Boolean(line.translation?.trim()) || Boolean(line.isUserAdded)) &&
     shiftTime(line.time) < Number(end) &&
     (lines[index + 1] ? shiftTime(lines[index + 1].time) : Infinity) > Number(start));
 
@@ -1250,16 +1920,37 @@ function App() {
     if (automaticRange.current === range || (!needsCaptions && !needsTranslation && !retryTranslation)) return;
 
     const revision = rangeRevision.current;
+    const delayMs = automaticRange.current === null ? 60 : 380;
     const timer = setTimeout(() => {
       if (pending.current || revision !== rangeRevision.current) return;
       if (needsCaptions || retryTranslation) loadCaptions('auto', retryTranslation);
       else {
         automaticRange.current = range;
-        act('Đang dịch lời sang tiếng Việt…', () => translateRange(first, last, customLines));
+        act('Đang dịch lời sang tiếng Việt…', () => translateRange(first, last, customLines, setCaptionStatus), setCaptionStatus);
       }
-    }, 700);
+    }, delayMs);
     return () => clearTimeout(timer);
   }, [step, libraryView, busy, draggingRange, segment, start, end, captions, manualRange, recordingMissing, validRange]);
+
+  useEffect(() => {
+    if (step !== 1 || libraryView || busy || !clip?.url || !validRange || captionsStale || captionTask || draggingRange || recordingMissing) return;
+    if (!excerpt.length) return;
+    if (hasHallucinationSpam(excerpt)) {
+      automaticRange.current = null;
+      setCustomLines([]);
+      setCaptions(null);
+      return;
+    }
+    if (lyricsEdited.current) return;
+    const rangeKey = `${Number(start)}-${Number(end)}`;
+    if (gpuSyncRef.current === rangeKey) return;
+    const timer = setTimeout(() => {
+      if (gpuSyncRef.current !== rangeKey && !lyricsEdited.current && !pending.current) {
+        runGpuSync(false);
+      }
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [step, libraryView, busy, clip, validRange, start, end, excerpt.length, captionsStale, captionTask, draggingRange, recordingMissing]);
 
   useEffect(() => {
     const duration = fullDuration || (!recording ? segment?.duration : 0);
@@ -1319,9 +2010,15 @@ function App() {
   }
 
   useEffect(() => {
+    if (player.current) player.current.volume = previewVolume;
+    if (fullPlayer.current) fullPlayer.current.volume = previewVolume;
+  }, [previewVolume, clip, fullDuration]);
+
+  useEffect(() => {
     const audio = player.current;
     if (!audio) return;
     audio.playbackRate = playbackSpeed;
+    audio.volume = previewVolume;
     if (!cutReady) { audio.pause(); return; }
     if (audio.currentTime < cutStart || audio.currentTime >= cutEnd) audio.currentTime = cutStart;
     setPosition((audio.currentTime - cutStart) / playbackSpeed);
@@ -1334,14 +2031,23 @@ function App() {
       const audio = player.current;
       if (!audio || audio.paused) return;
       if (audio.currentTime >= cutEnd) {
-        audio.pause();
-        audio.currentTime = cutEnd;
-        setPosition(clipDuration);
-      } else frame = requestAnimationFrame(stopAtEnd);
+        if (loopCut) {
+          audio.currentTime = cutStart;
+          setPosition(0);
+          frame = requestAnimationFrame(stopAtEnd);
+        } else {
+          audio.pause();
+          audio.currentTime = cutEnd;
+          setPosition(clipDuration);
+        }
+      } else {
+        setPosition(Math.max(0, Math.min(clipDuration, (audio.currentTime - cutStart) / playbackSpeed)));
+        frame = requestAnimationFrame(stopAtEnd);
+      }
     }
     frame = requestAnimationFrame(stopAtEnd);
     return () => cancelAnimationFrame(frame);
-  }, [cutPlaying, cutReady, cutEnd, clipDuration]);
+  }, [cutPlaying, cutReady, cutStart, cutEnd, clipDuration, loopCut, playbackSpeed]);
 
   useEffect(() => {
     if (step !== 1 || libraryView || busy) return;
@@ -1364,11 +2070,22 @@ function App() {
         const rawTime = Math.max(0, Math.round((Number(start) + position * playbackSpeed - lyricOffset) * 1000) / 1000);
         shiftSingleLine(target.id, rawTime);
         setSelectedLineIndex(prev => Math.min(excerpt.length - 1, prev + 1));
+      } else if (event.key === '[') {
+        event.preventDefault();
+        adjustRange('start', currentMark());
+      } else if (event.key === ']') {
+        event.preventDefault();
+        adjustRange('end', currentMark());
+      } else if ((event.ctrlKey || event.metaKey) && event.key?.toLowerCase() === 'z') {
+        if (lineUndo.length) {
+          event.preventDefault();
+          undoLineEdit();
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [step, libraryView, busy, clip, clipDuration, excerpt, selectedLineIndex, start, position, playbackSpeed, lyricOffset]);
+  }, [step, libraryView, busy, clip, clipDuration, excerpt, selectedLineIndex, start, end, position, playbackSpeed, lyricOffset, lineUndo.length]);
 
   const playTime = fullPosition ?? (Number(start) + songPosition);
   const inSelection = playTime >= Number(start) && playTime < Number(end);
@@ -1435,14 +2152,38 @@ function App() {
   const showOriginal = useFullLyrics || subtitleMode === 'bilingual' || originalVietnamese;
 
   const videoTitle = file => file.name.replace(/(?: - (?:VHS|Tiktok Music|Tiktok))?(?: - co nhac)?\.mp4$/i, '');
+  const isFilePosted = file => Boolean(postedMap[file.name.replace(/(?: - co nhac)?\.mp4$/i, '')]);
   const filteredLibrary = library.filter(file => {
     const matchesText = !libQuery.trim() || file.name.toLowerCase().includes(libQuery.trim().toLowerCase());
     if (!matchesText) return false;
+    if (libFilter === 'posted') return isFilePosted(file);
+    if (libFilter === 'unposted') return !isFilePosted(file);
     if (libFilter === 'audio') return /co nhac/i.test(file.name);
     if (libFilter === 'silent') return !/co nhac/i.test(file.name);
     if (libFilter === 'draft') return Boolean(file.hasDraft);
     return true;
   });
+
+  const filteredSearchTracks = React.useMemo(() => {
+    const order = { spotify: 0, youtube: 1, soundcloud: 2 };
+    let list = [...tracks].sort((a, b) => (order[a.source] ?? 9) - (order[b.source] ?? 9));
+    if (searchSourceFilter !== 'all') list = list.filter(s => s.source === searchSourceFilter);
+    if (hideLongRemix) list = list.filter(s => !(s.duration > 480));
+    if (!showDoneSearch) list = list.filter(s => !isSongDone(s));
+    if (dedupeResults) {
+      const seen = new Set();
+      list = list.filter(s => {
+        const key = normalizeKey(cleanSongTitle(s.source === 'youtube' ? (s.videoTitle || s.title) : s.title, s.artist) + ' ' + (s.artist || ''));
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
+    return list;
+  }, [tracks, searchSourceFilter, hideLongRemix, showDoneSearch, dedupeResults, doneKeySet]);
+
+  const itunesMarkets = [...new Set((discoveryBySource.itunes || []).map(s => s.chart?.market).filter(Boolean))];
+  const longLineCount = excerpt.filter(l => isLineTooLong(l.text) || (!originalVietnamese && isLineTooLong(l.translation))).length;
   const saveCover = payload => act('Đang xuất ảnh bìa 9:16…', async () => {
     const res = await api.exportCover(payload);
     setStatus('Đã lưu ảnh bìa: ' + (res.name || 'PNG'));
@@ -1539,9 +2280,9 @@ function App() {
   };
 
   return <main className="app">
-    <search className="search-row glass">
-      <div className="brand-badge">Tiktok Music <span>Vapor CRT</span></div>
-      <form className="search" onSubmit={event => {
+    <search className="search-row unified-header glass">
+      <button type="button" className="brand-badge brand-btn" onClick={() => { setSearchResults(null); setQuery(''); navigate(0); }}>♫ Tiktok Music</button>
+      <form className="search compact-search" onSubmit={event => {
         event.preventDefault();
         if (!composingQuery) search(query);
       }} onBlur={event => {
@@ -1558,6 +2299,9 @@ function App() {
           value={query} onFocus={() => setSearchFocused(true)} onChange={changeQuery} onKeyDown={handleSearchKey}
           onCompositionStart={() => { setComposingQuery(true); setActiveSuggestion(-1); }}
           onCompositionEnd={() => setComposingQuery(false)} autoComplete="off" enterKeyHint="search" />
+        {query && <button className="search-clear" type="button" aria-label="Xóa từ khóa" onClick={() => {
+          setQuery(''); setSearchResults(null); setSearchNotice(''); setSuggestions(null);
+        }}>×</button>}
         <button className="icon search-submit" type="submit" aria-label="Tìm bài hát" title="Tìm bài hát" disabled={busy}/>
         {showSuggestions && <div className="search-suggestions">
           <div className="suggestion-head" aria-hidden="true"><strong>Gợi ý từ iTunes</strong></div>
@@ -1571,42 +2315,64 @@ function App() {
         </div>}
         {searchFocused && !query.trim() && (recentQueries.length > 0 || discovery?.length > 0) && <div className="search-suggestions">
           {recentQueries.length > 0 && <section><div className="suggestion-head"><strong>Tìm gần đây</strong><button type="button" onMouseDown={event => event.preventDefault()} onClick={clearRecentQueries}>Xóa</button></div>
-            {recentQueries.map(item => <button className="suggestion-item" type="button" key={item} onMouseDown={event => event.preventDefault()} onClick={() => { setQuery(item); setSearchFocused(false); }}>{item}</button>)}</section>}
+            {recentQueries.map(item => <button className="suggestion-item" type="button" key={item} onMouseDown={event => event.preventDefault()} onClick={() => { setQuery(item); setSuggestions(null); setSearchFocused(false); search(item); }}>{item}</button>)}</section>}
           {discovery?.length > 0 && <section><div className="suggestion-head"><strong>Bài hát gợi ý</strong></div>
-            {discovery.slice(0, 5).map(item => <button className="suggestion-item" type="button" key={item.catalogId || item.title} onMouseDown={event => event.preventDefault()} onClick={() => { setQuery(`${item.title} - ${item.artist}`); setSearchFocused(false); }}>{item.title}<small>{item.artist}</small></button>)}</section>}
+            {discovery.slice(0, 5).map(item => <button className="suggestion-item" type="button" key={item.catalogId || item.title} onMouseDown={event => event.preventDefault()} onClick={() => { const term = `${item.title} - ${item.artist}`; setQuery(term); setSuggestions(null); setSearchFocused(false); search(term); }}>{item.title}<small>{item.artist}</small></button>)}</section>}
         </div>}
       </form>
-      <button className="action" type="button" disabled={busy} onClick={() => openLocalAudio()}>Mở tệp nhạc</button>
-      <Settings busy={busy} onPickFolder={() => act('', async () => {
-        const directory = await api.pickClipCache();
-        if (directory) setStatus('Thư mục lưu đoạn nhạc đã chọn · ' + directory);
-      })}/>
+      <nav className="inline-steps" aria-label="Các bước tạo video">
+        {steps.map((label, index) => {
+          const canJump = index === 0 || (index === 1 && Boolean(segment)) || (index === 2 && Boolean(result));
+          return <button key={label} type="button" className="step-pill"
+            aria-current={!libraryView && index === step ? 'step' : undefined}
+            disabled={busy || !canJump}
+            onClick={() => { if (index === 0) clearClip(); navigate(index); }}>
+            {index + 1} · {label}
+          </button>;
+        })}
+      </nav>
+      <div className="header-right-actions">
+        <button className={'action nav-lib-btn' + (libraryView ? ' is-active' : '')} type="button" disabled={busy}
+          onClick={() => { setLibraryView(v => !v); setStatus(''); refreshSyncState(); }}>▤ Video đã xuất</button>
+        <button className="action" type="button" disabled={busy} onClick={() => openLocalAudio()}>Mở tệp nhạc</button>
+        <Settings busy={busy} onPickFolder={() => act('', async () => {
+          const directory = await api.pickClipCache();
+          if (directory) { setStatus('Thư mục lưu đoạn nhạc đã chọn · ' + directory); refreshSyncState(); }
+        })}/>
+      </div>
     </search>
     <section className="workspace glass">
-      <nav className="steps" aria-label="Điều hướng và các bước tạo video">
-        <div className="nav" role="navigation" aria-label="Điều hướng">
-          {!libraryView && step > 0 && <button className="nav-tab nav-back" type="button" aria-label="Quay lại chọn bài" disabled={busy} onClick={() => { clearClip(); navigate(0); }}>← Quay lại chọn bài</button>}
-          <button className="nav-tab" type="button" aria-current={!libraryView ? 'page' : undefined} disabled={busy} onClick={() => navigate(0)}>⌕ Tìm bài hát</button>
-          <button className="nav-tab" type="button" aria-current={libraryView ? 'page' : undefined} disabled={busy} onClick={() => { setLibraryView(true); setStatus(''); }}>▤ Video đã xuất</button>
-        </div>
-        <span className="steps-divider" aria-hidden="true"/>
-        {steps.map((label, index) => <span key={label} className="step-pill" aria-current={!libraryView && index === step ? 'step' : undefined}>{index + 1} · {label}</span>)}
-      </nav>
-      <div className="section-top">
-        <h1 tabIndex={-1} ref={heading}>{libraryView ? 'Video đã xuất' : step === 0 ? searched ? 'Kết quả tìm kiếm' : 'Khám phá bài hát' : steps[step]}</h1>
-        <div className="section-top-actions">
-          {queue.length > 0 && <button className="action mini queue-pill" type="button" disabled={busy}
-            onClick={() => { if (step === 1 && !libraryView) document.querySelector('.queue-box')?.scrollIntoView({ behavior: 'smooth' }); else runQueue(); }}>
-            Hàng đợi ({queue.length})</button>}
-          {libraryView && <button className="action" type="button" disabled={busy} onClick={() => act('', api.openOutputFolder)}>Mở thư mục video</button>}
-        </div>
-      </div>
+      <h1 className="sr" tabIndex={-1} ref={heading}>{libraryView ? 'Video đã xuất' : step === 0 ? searched ? 'Kết quả tìm kiếm' : 'Khám phá bài hát' : steps[step]}</h1>
       {!libraryView && step === 0 && <>
-        {!searched && <div className="chart-filters">
+        {!searched && <div className="chart-filters unified-filter-bar">
           <div className="chart-tabs" role="group" aria-label="Nền tảng">
             <button type="button" className={chartPlatform === 'all' ? 'active' : ''} aria-pressed={chartPlatform === 'all'} onClick={() => setChartPlatform('all')}>Tất cả</button>
             {discoverySources.map(source => <button type="button" key={source} className={chartPlatform === source ? 'active' : ''}
               aria-pressed={chartPlatform === source} onClick={() => setChartPlatform(source)}>{platformLabels[source]}</button>)}
+          </div>
+          <div className="filter-bar-right">
+            {itunesMarkets.length > 1 && <label className="market-select">Thị trường:
+              <select value={chartMarket} onChange={e => setChartMarket(e.target.value)}>
+                {itunesMarkets.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+              </select>
+            </label>}
+            <label className="switch-label">
+              <input type="checkbox" checked={hideDoneDiscovery} onChange={e => setHideDoneDiscovery(e.target.checked)} />
+              <span>Ẩn bài đã làm</span>
+            </label>
+          </div>
+        </div>}
+        {searched && <div className="unified-filter-bar search-filter-bar">
+          <div className="chart-tabs">
+            <button type="button" className="back-discover-btn" onClick={() => { setSearchResults(null); setSearchNotice(''); setQuery(''); }}>← Khám phá</button>
+            {[['all', 'Tất cả'], ['spotify', 'Spotify'], ['youtube', 'YouTube'], ['soundcloud', 'SoundCloud']].map(([id, label]) =>
+              <button key={id} type="button" className={searchSourceFilter === id ? 'active' : ''} onClick={() => setSearchSourceFilter(id)}>{label}</button>
+            )}
+          </div>
+          <div className="filter-bar-right">
+            <label className="switch-label"><input type="checkbox" checked={hideLongRemix} onChange={e => setHideLongRemix(e.target.checked)} /><span>Ẩn remix &gt; 8 phút</span></label>
+            <label className="switch-label"><input type="checkbox" checked={dedupeResults} onChange={e => setDedupeResults(e.target.checked)} /><span>Gộp bài trùng</span></label>
+            <label className="switch-label"><input type="checkbox" checked={showDoneSearch} onChange={e => setShowDoneSearch(e.target.checked)} /><span>Hiện bài đã làm</span></label>
           </div>
         </div>}
         <div role="status">{searched && searchNotice && <p className="secondary">{searchNotice}</p>}
@@ -1614,16 +2380,23 @@ function App() {
         </div>
         {spotifyRetry && <button className="action" type="button" disabled={busy}
           onClick={() => select(spotifyRetry.song)}>Thử lại</button>}
-        {searched && tracks.length > 0 && <div className="search-results-list">
-          {tracks.map((song, index) => <button className="chart-row" type="button" key={song.source + ':' + (song.source === 'spotify' ? song.sourceUrl : song.url || song.sourceUrl || index)} disabled={busy} onClick={() => select(song)}>
-            <Cover track={song}/><span><strong>{song.source === 'youtube' ? song.videoTitle || song.title : song.title}</strong><small>{song.artist}{song.duration > 0 && ' · ' + formatTime(song.duration)}</small><em>{platformLabels[song.source]}</em></span><i>{song.source === 'spotify' ? 'Tìm bản thu' : 'Chọn'}</i>
-          </button>)}
+        {searched && filteredSearchTracks.length > 0 && <div className="search-results-list">
+          {filteredSearchTracks.map((song, index) => {
+            const done = isSongDone(song);
+            return <button className="chart-row" type="button" key={song.source + ':' + (song.source === 'spotify' ? song.sourceUrl : song.url || song.sourceUrl || index)} disabled={busy} onClick={() => select(song)}>
+              <Cover track={song}/><span><strong>{song.source === 'youtube' ? song.videoTitle || song.title : song.title}</strong><small>{song.artist}{song.duration > 0 && ' · ' + formatTime(song.duration)}</small><em>{platformLabels[song.source]}</em></span>
+              <div className="row-right-meta">
+                {done && <span className="done-badge">✓ Đã làm</span>}
+                <i>{song.source === 'spotify' ? 'Tìm bản thu' : 'Chọn'}</i>
+              </div>
+            </button>;
+          })}
         </div>}
-        {searched && !tracks.length && <div className="empty-search"><strong>{searchNotice ? 'Chưa có kết quả để chọn' : 'Chưa tìm thấy bài phù hợp'}</strong><p>Thử tên bài, nghệ sĩ hoặc link bài trên SoundCloud, Spotify hay YouTube.</p></div>}
+        {searched && !filteredSearchTracks.length && <div className="empty-search"><strong>{searchNotice ? 'Chưa có kết quả để chọn' : 'Chưa tìm thấy bài phù hợp với bộ lọc'}</strong><p>Thử tắt bộ lọc hoặc tìm tên bài, nghệ sĩ, link SoundCloud / Spotify / YouTube.</p></div>}
         {!searched && <div className="discovery-layout">
-          <div className={'chart-sections' + (chartPlatform === 'all' ? '' : ' single-source')}>
+          <div className={'chart-sections three-col' + (chartPlatform === 'all' ? '' : ' single-source')}>
             {visibleSources.map(source => <DiscoveryPanel key={source} source={source} songs={discoveryBySource[source]}
-              market={chartMarket} onMarket={setChartMarket} expanded={chartPlatform !== 'all'}
+              market={chartMarket} expanded={chartPlatform !== 'all'} hideDone={hideDoneDiscovery} isDone={isSongDone}
               onExpand={() => setChartPlatform(chartPlatform === 'all' ? source : 'all')} busy={busy} onSelect={select}/>)}
           </div>
         </div>}
@@ -1635,17 +2408,24 @@ function App() {
             </button>)}
           </div>
         </section>}
-        <div className="lower"><section><h2>Bài đã chọn</h2>
-          <p className="secondary">{track ? track.title + ' · ' + track.artist : 'Chọn bìa album để tiếp tục.'}</p>
-        </section>
-        <section><h2>Video gần đây</h2>{library.slice(0, 2).map(file =>
-          <div key={file.name} className="output">
-            <img src="TiktokPoster.png" alt=""/><span>{videoTitle(file)}</span>
-            <div className="output-actions">
-              <button className="action mini" type="button" disabled={busy} onClick={() => playVideo(file)}>Xem thử</button>
-              {file.hasDraft && <button className="action mini" type="button" disabled={busy} onClick={() => openDraft(file)}>Sửa lại</button>}
-            </div>
-          </div>)}</section></div>
+        <div className="home-footer">
+          <div className="home-recent">
+            <strong>Video gần đây</strong>
+            {library.slice(0, 3).map(file => <div key={file.name} className="recent-chip">
+              <span>{videoTitle(file)}</span>
+              <button className="action mini" type="button" disabled={busy} onClick={() => playVideo(file)}>Xem</button>
+              {file.hasDraft && <button className="action mini" type="button" disabled={busy} onClick={() => openDraft(file)}>Sửa</button>}
+            </div>)}
+            {!library.length && <span className="secondary">Chưa có video nào.</span>}
+          </div>
+          <div className="home-queue-summary">
+            <span className="sync-badge">{driveSynced ? '☁ Đồng bộ Drive' : 'Lưu cục bộ'}</span>
+            {queue.length > 0 && <>
+              <span className="queue-count-pill">Hàng đợi ({queue.length} bài)</span>
+              <button className="action mini primary" type="button" disabled={busy} onClick={runQueue}>Xuất tất cả</button>
+            </>}
+          </div>
+        </div>
       </>}
       {libraryView && <section aria-label="Thư viện video">
         <div className="lib-toolbar">
@@ -1655,41 +2435,105 @@ function App() {
               className={'action mini' + (libFilter === id ? ' active-pill' : '')}
               onClick={() => setLibFilter(id)}>{label}</button>)}
           </div>
-        </div>
-        {!filteredLibrary.length && <p>Chưa có video phù hợp.</p>}
-        {filteredLibrary.map(file => <div key={file.name} className="output">
-          <img src="TiktokPoster.png" alt=""/><span>{videoTitle(file)} · {/co nhac/i.test(file.name) ? 'Có nhạc' : 'Không tiếng'}</span>
-          <div className="output-actions">
-            <button className="action" type="button" disabled={busy} onClick={() => playVideo(file)}>Xem thử</button>
-            {file.hasDraft && <button className="action" type="button" disabled={busy} onClick={() => openDraft(file)}>Sửa lại</button>}
-            <button className="action" type="button" disabled={busy} onClick={() => act('', () => api.openVideo(file.name))}>Mở ngoài</button>
-            <button className="action" type="button" disabled={busy} onClick={() => exportCoverForFile(file)}>Lưu ảnh bìa (.png)</button>
-            <button className="action" type="button" disabled={busy} onClick={() => copyCaptionForFile(file)}>Chép mô tả TikTok</button>
-            {file.hasNotes && <button className="action" type="button" disabled={busy} onClick={() => act('', () => api.openNotes(file.name))}>Mở mốc (.txt)</button>}
-            <button className="action danger" type="button" disabled={busy} onClick={() => deleteVideo(file)}>Xóa</button>
+          <div className="lib-toolbar-right">
+            <span className="sync-badge">{driveSynced ? '☁ Đồng bộ Drive' : 'Lưu cục bộ'}</span>
+            <button className="action mini" type="button" disabled={busy} onClick={() => act('', api.openOutputFolder)}>Mở thư mục video</button>
           </div>
-        </div>)}
+        </div>
+        {!filteredLibrary.length && <p className="secondary">Chưa có video phù hợp.</p>}
+        {filteredLibrary.map(file => {
+          const posted = isFilePosted(file);
+          return <div key={file.name} className="output">
+            <img src="TiktokPoster.png" alt=""/>
+            <div className="output-info">
+              <strong>{videoTitle(file)}</strong>
+              <span className="output-tag">{/co nhac/i.test(file.name) ? 'Có nhạc' : 'Không tiếng'}</span>
+            </div>
+            <button type="button" className={'posted-pill ' + (posted ? 'is-posted' : 'is-unposted')}
+              onClick={() => togglePosted(file)} title="Bấm để đổi trạng thái đăng TikTok">
+              {posted ? '✓ Đã đăng' : '● Chưa đăng'}
+            </button>
+            <div className="output-actions">
+              <button className="action mini" type="button" disabled={busy} onClick={() => playVideo(file)}>Xem thử</button>
+              {file.hasDraft && <button className="action mini" type="button" disabled={busy} onClick={() => openDraft(file)}>Sửa lại</button>}
+              <button className="action mini" type="button" disabled={busy} onClick={() => copyCaptionForFile(file)}>Chép mô tả</button>
+              {file.hasNotes && <button className="action mini" type="button" disabled={busy} onClick={() => act('', () => api.openNotes(file.name))}>Mở mốc (.txt)</button>}
+              <button className="action mini" type="button" disabled={busy} onClick={() => exportCoverForFile(file)}>Ảnh bìa</button>
+              <button className="action mini" type="button" disabled={busy} onClick={() => act('', () => api.openVideo(file.name))}>Mở ngoài</button>
+              <button className="action mini danger" type="button" disabled={busy} onClick={() => deleteVideo(file)}>Xóa</button>
+            </div>
+          </div>;
+        })}
       </section>}
       {!libraryView && step === 1 && <div className="detail preview">
+        {clip && <audio ref={player} className="sr" preload="auto" src={clip.url}
+          onLoadedMetadata={event => {
+            const audio = event.currentTarget;
+            setCutError(false);
+            setCutLoaded(true);
+            const targetTime = cutStart + position * playbackSpeed;
+            if (targetTime >= cutStart && targetTime < cutEnd) audio.currentTime = targetTime;
+            else if (audio.currentTime < cutStart || audio.currentTime >= cutEnd) audio.currentTime = cutStart;
+            if (cutPlaying && audio.paused) audio.play().catch(() => {});
+          }}
+          onPlay={() => {
+            setCutPlaying(true);
+            activePlayer.current = 'clip';
+            setFullPosition(null);
+            fullPlayer.current?.pause();
+          }}
+          onPause={() => setCutPlaying(false)}
+          onEnded={() => setCutPlaying(false)}
+          onTimeUpdate={event => {
+            const audio = event.currentTarget;
+            if (!cutReady) return;
+            if (audio.currentTime >= cutEnd && !audio.paused) {
+              if (loopCut) { audio.currentTime = cutStart; }
+              else { audio.pause(); audio.currentTime = cutEnd; }
+            }
+            setPosition(Math.max(0, Math.min(clipDuration, (audio.currentTime - cutStart) / playbackSpeed)));
+          }}
+          onError={() => setCutError(true)} />}
         <RecordingTimeline key={timelineVersion} start={start} end={end} duration={fullDuration}
           onDuration={setFullDuration} onRecording={setClip} onCommit={commitManualRange} onDragging={setDraggingRange}
           disabled={rangeBusy} unavailable={recordingMissing} player={fullPlayer}
-          onClock={readFullClock} speed={playbackSpeed}>
-          <button className="action" disabled={busy || draggingRange} onClick={chooseRecording}>Chọn bản thu…</button>
-          {segment.suggested && <button className="action" disabled={busy || draggingRange} onClick={useSuggestedRange}>
-            AI chọn đoạn · {formatTime(segment.start)} → {formatTime(segment.end)}
+          onClock={readFullClock} speed={playbackSpeed}
+          visualizerAudio={cutPlaying ? player : fullPlayer}
+          visualizerPlaying={cutPlaying || fullPlaying}
+          fullPlaying={fullPlaying}
+          onFullPlaying={setFullPlaying}
+          volume={previewVolume}
+          onVolume={setPreviewVolume}
+          clipControls={<div className="clip-bar-controls">
+            <button type="button" className={'action mini clip-play-btn' + (cutPlaying ? ' primary' : '')} disabled={!cutReady || !cutLoaded} onClick={toggleCut}>
+              {cutPlaying ? '⏸ Tạm dừng' : '▶ Nghe đoạn'}
+            </button>
+            <span className="clip-clock">{formatFixedMark(position)} / {formatFixedMark(clipDuration)}</span>
+            <button type="button" className={'action mini loop-btn' + (loopCut ? ' is-on' : '')} onClick={() => setLoopCut(v => !v)} title="Tự phát lặp lại đoạn đang chọn">
+              ⟳ Lặp đoạn
+            </button>
+            {cutError && clip && <button type="button" className="action mini danger" onClick={() => { player.current?.load(); setCutError(false); }}>Thử lại</button>}
+          </div>}>
+          <button className="action mini" disabled={busy || draggingRange} onClick={chooseRecording}>Chọn bản thu…</button>
+          {segment.suggested && <button className="action mini" disabled={busy || draggingRange} onClick={useSuggestedRange}>
+            AI chọn · {formatTime(segment.start)}→{formatTime(segment.end)}
           </button>}
-          {captionError && <button className="action" disabled={busy || recordingMissing || draggingRange}
+          {captionError && <button className="action mini warn-btn" disabled={busy || recordingMissing || draggingRange}
             onClick={() => loadCaptions('auto', captionsMatch && captions.needsTranslation)}>
             {captionsMatch && captions.needsTranslation ? 'Dịch lại lời' : 'Tải lời lại'}
           </button>}
         </RecordingTimeline>
         <div className="preview-art">
-          <figure className={'poster theme-' + theme} data-sub-pos={subtitlePosition}
+          <figure className={'poster theme-' + theme + (cutReady ? ' poster-clickable' : '')} data-sub-pos={subtitlePosition}
+            onClick={() => { if (cutReady && cutLoaded) toggleCut(); }} title="Bấm để Phát / Tạm dừng đoạn đang chọn" 
             style={{ '--caption-font': fontFamilies.find(([id]) => id === fontFamily)?.[1] || 'Segoe UI',
               '--caption-size': (fontSize / 10.8) + 'cqi',
               '--original-size': (Math.round(fontSize * 46 / 61) / 10.8) + 'cqi' }}>
             {(posterBackground || backgroundPreviewUrl) && <img src={posterBackground || backgroundPreviewUrl} alt=""/>}
+            {cutReady && <div className={'poster-play-badge' + (cutPlaying ? ' is-playing' : '')} aria-hidden="true">
+              <span>{cutPlaying ? '⏸' : '▶'}</span>
+              <small>{formatFixedMark(position)}</small>
+            </div>}
             <div className="poster-meta">
               <strong>{displayTitle.trim() || segment.title}</strong>
               <span>{displayArtist.trim() || segment.artist}</span>
@@ -1699,14 +2543,25 @@ function App() {
               {!useFullLyrics && !originalVietnamese && currentLine.translation && <span className="caption-vi" lang="vi">{currentLine.translation}</span>}
               {showSubtitleProgress && <i className="sweep-bar" ref={sweepBar} aria-hidden="true"/>}
             </figcaption>}
-            {showTikTokPreview && <div className="tiktok-preview" aria-label="Mô phỏng giao diện TikTok">
-              <div className="tiktok-preview-caption">{tiktokCaption}</div>
-              <div className="tiktok-preview-actions" aria-hidden="true">
-                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></span>
-                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4l4 3 4-3h4a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg></span>
-                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg></span>
-                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></svg></span>
+            {showTikTokPreview && <div className="tiktok-preview" aria-label="Mô phỏng giao diện TikTok 9:16">
+              <div className="tiktok-top-tabs" aria-hidden="true">
+                <span>Đang theo dõi</span><b className="tt-active-tab">Đề xuất</b>
               </div>
+              <div className="tiktok-bottom-scrim" aria-hidden="true" />
+              <div className="tiktok-preview-caption">
+                <strong className="tiktok-handle">@tiktok.music</strong>
+                <div className="tiktok-caption-body">{tiktokCaption}</div>
+                <div className="tiktok-music-ticker">♫ Nhạc nền — {displayTitle.trim() || segment.title}</div>
+              </div>
+              <div className="tiktok-preview-actions" aria-hidden="true">
+                <div className="tt-avatar"><span>♫</span><i>+</i></div>
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg><small>12.4K</small></span>
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4l4 3 4-3h4a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></svg><small>328</small></span>
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg><small>1.9K</small></span>
+                <span><svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></svg><small>412</small></span>
+                <div className="tt-disc"><span>♫</span></div>
+              </div>
+              <div className="tiktok-bottom-bar" aria-hidden="true" />
             </div>}
           </figure>
           <label className="check tiktok-preview-toggle"><input type="checkbox" checked={showTikTokPreview}
@@ -1725,56 +2580,16 @@ function App() {
               onClick={() => { setBackgroundImage(''); setBackgroundPreviewUrl(''); }}>Bỏ ảnh</button>}
           </div>
         </div>
-        <section className="subtitle-editor"><h2>{displayTitle || segment.title}</h2><p className="secondary">{displayArtist || segment.artist} · {formatTime(Number(start))} → {formatTime(Number(end))} · Space: Phát/Dừng · M: Gán mốc</p>
-          <div className="track-wave">
-            <strong>Nghe đoạn đã chọn</strong>
-            {clip && <audio ref={player} preload="metadata" src={clip.url}
-              onLoadedMetadata={event => {
-                const audio = event.currentTarget;
-                setCutError(false);
-                setCutLoaded(true);
-                if (audio.currentTime < cutStart || audio.currentTime >= cutEnd) audio.currentTime = cutStart;
-              }}
-              onPlay={() => {
-                setCutPlaying(true);
-                activePlayer.current = 'clip';
-                setFullPosition(null);
-                fullPlayer.current?.pause();
-              }}
-              onPause={() => setCutPlaying(false)}
-              onEnded={() => setCutPlaying(false)}
-              onTimeUpdate={event => {
-                const audio = event.currentTarget;
-                if (!cutReady) return;
-                if (audio.currentTime >= cutEnd && !audio.paused) { audio.pause(); audio.currentTime = cutEnd; }
-                setPosition(Math.max(0, Math.min(clipDuration, (audio.currentTime - cutStart) / playbackSpeed)));
-              }}
-              onError={() => setCutError(true)} />}
-            {cutReady ? <>
-              <div className="cut-wave">
-                <img src={clip.wave} alt="" style={{ width: (100 / cutWidth) + '%',
-                  left: (-100 * cutStart / clip.duration / cutWidth) + '%' }} />
-                <input type="range" aria-label="Tua trong đoạn chọn" min="0" max={clipDuration} step="0.01"
-                  value={Math.min(position, clipDuration)} onChange={event => seekCut(cutStart + Number(event.target.value) * playbackSpeed)} />
-              </div>
-              <div className="cut-controls">
-                <button type="button" className="action mini" disabled={!cutLoaded} onClick={toggleCut}>{cutPlaying ? 'Tạm dừng' : 'Nghe đoạn này'}</button>
-                <span>{formatMark(position)} / {formatMark(clipDuration)}</span>
-              </div>
-            </> : <p role="status" className="secondary">{cutError ? 'Không phát được đoạn. Hãy thử lại ở trình nghe toàn bài.' :
-              clip ? rangeMessage : 'Đang chờ sóng toàn bài…'}</p>}
-            {cutError && clip && <button type="button" className="action mini" onClick={() => {
-              player.current?.load();
-              setCutError(false);
-            }}>Thử phát lại</button>}
-          </div>
-          <div className="meta-edit">
+        <section className="subtitle-editor">
+          <div className="meta-edit compact-meta-edit">
             <label>Tên bài hiển thị<input type="text" maxLength={120} disabled={busy} value={displayTitle}
               onChange={e => setDisplayTitle(e.target.value)} /></label>
             <label>Tên ca sĩ hiển thị<input type="text" maxLength={120} disabled={busy} value={displayArtist}
               onChange={e => setDisplayArtist(e.target.value)} /></label>
-            <button className="action mini" type="button" disabled={busy} title="Khôi phục tên bài và ca sĩ ban đầu"
-              onClick={() => { setDisplayTitle(segment.title || ''); setDisplayArtist(segment.artist || ''); }}>Khôi phục tên ban đầu</button>
+            <button className="action mini meta-restore-btn" type="button"
+              disabled={busy || (displayTitle === (segment.title || '') && displayArtist === (segment.artist || ''))}
+              title="Khôi phục tên bài và ca sĩ ban đầu"
+              onClick={() => { setDisplayTitle(segment.title || ''); setDisplayArtist(segment.artist || ''); }}>↺</button>
           </div>
           <details className="style-accordion">
             <summary className="style-accordion-summary">
@@ -1816,10 +2631,26 @@ function App() {
             </div>
           </details>
           <div className="lyrics-top">
-            <h3>Phụ đề</h3>
-            <button className="action mini" type="button" disabled={busy || !lineUndo.length}
-              title="Hoàn tác lần tách, xóa hoặc đổi mốc gần nhất" onClick={undoLineEdit}>Hoàn tác</button>
-            <button className="action mini" type="button" disabled={busy} onClick={addLineAtCurrent}>+ Thêm dòng tại mốc đang phát</button>
+            <div className="lyrics-title-wrap">
+              <h3>Phụ đề</h3>
+              <span className="help-tip" title="−/+ 0,2s dời từng dòng. Bấm M khi nghe để gán mốc nhanh. Ctrl+Z để hoàn tác.">?</span>
+            </div>
+            <div className="lyrics-head-actions">
+              <button
+                className={'action mini gpu-sync-btn' + (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? ' is-synced' : '') + (gpuSyncState.status === 'syncing' ? ' is-syncing' : '')}
+                type="button"
+                disabled={busy || gpuSyncState.status === 'syncing' || recordingMissing}
+                title={gpuSyncState.detail || 'Dùng faster-whisper trên GPU RTX 4060 để căn khớp mốc phụ đề chuẩn 100% theo giọng hát thật'}
+                onClick={() => runGpuSync(true)}>
+                {gpuSyncState.status === 'syncing' ? '⚡ Đang khớp GPU…' :
+                  (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? '✓ Đã khớp GPU' : '⚡ Khớp giọng GPU')}
+              </button>
+              {longLineCount > 0 && <button className="action mini warn-btn" type="button" disabled={busy}
+                title="Căn ngắt 2 dòng tự nhiên không đứt ý (đoạn quá dài >88 ký tự mới tách mốc)" onClick={splitAllLongLines}>Căn câu dài ({longLineCount})</button>}
+              <button className="action mini" type="button" disabled={busy || !lineUndo.length}
+                title="Hoàn tác (Ctrl+Z)" onClick={undoLineEdit}>Hoàn tác</button>
+              <button className="action mini" type="button" disabled={busy} onClick={addLineAtCurrent}>+ Thêm dòng</button>
+            </div>
             <details className="lyrics-tools"><summary>Công cụ phụ đề</summary>
               <div className="lyrics-sync" aria-label="Đồng bộ toàn bộ lời">
                 <strong>Đồng bộ toàn bộ lời</strong>
@@ -1841,13 +2672,16 @@ function App() {
               </>}
             </div></details>
           </div>
-          <p className="secondary">−/+ 0,2s dời từng dòng. Gán mốc theo vị trí đang phát. Tách hoặc xóa dòng, dùng Hoàn tác để quay lại.{clip && excerpt.length > 0 && !busy ? ' Nhấn M khi nghe đoạn chọn để gán mốc rồi chuyển sang dòng tiếp theo.' : ''}</p>
-          <div className="lyrics">{excerpt.map((line, index) => {
+          {excerpt.length > 0 && <div className={'lyrics-col-heads' + (originalVietnamese ? ' single-col' : '')}>
+            <span>{originalVietnamese ? 'Tiếng Việt (lời gốc)' : 'Lời gốc'}</span>
+            {!originalVietnamese && <span>Tiếng Việt</span>}
+          </div>}
+          <div className="lyrics compact-lyrics">{excerpt.map((line, index) => {
             const origLong = isLineTooLong(line.text);
             const transLong = !originalVietnamese && isLineTooLong(line.translation);
             return <div key={line.id}
               onClick={() => setSelectedLineIndex(index)}
-              className={'lyric-row' + (line === currentLine ? ' active' : '') + (index === selectedLineIndex ? ' selected' : '')}>
+              className={'lyric-row compact-row' + (line === currentLine ? ' active' : '') + (index === selectedLineIndex ? ' selected' : '')}>
               <div className="lyric-time-col">
                 <span className="lyric-time">{formatTime(Math.max(shiftTime(line.time), Number(start)))}</span>
                 <div className="line-tools">
@@ -1856,27 +2690,30 @@ function App() {
                   <button className="action mini" type="button" disabled={busy || !clip} title="Đặt thời điểm bắt đầu dòng theo vị trí đang phát" aria-label="Gán mốc đang phát"
                     onClick={() => shiftSingleLine(line.id, currentMark() - lyricOffset)}>Gán mốc</button>
                   <button className={'action mini' + (origLong || transLong ? ' warn-btn' : '')} type="button" disabled={busy}
-                    title="Tách thành hai dòng phát nối tiếp" aria-label="Tách dòng" onClick={() => splitLine(line)}>Tách</button>
+                    title="Tách thành 2 câu theo ranh giới mệnh đề" aria-label="Tách câu" onClick={() => splitLine(line)}>Tách</button>
+                  {index + 1 < excerpt.length && <button className="action mini" type="button" disabled={busy}
+                    title="Gộp liền với dòng kế tiếp (dùng khi phụ đề gốc bị cắt lửng câu)" aria-label="Gộp với dòng dưới"
+                    onClick={() => mergeWithNextLine(line)}>Gộp ↓</button>}
                   <button className="action mini danger" type="button" disabled={busy} title="Xóa dòng phụ đề" aria-label="Xóa dòng phụ đề"
                     onClick={() => removeLine(line.id)}>Xóa</button>
                 </div>
               </div>
-              <label>{originalVietnamese ? 'Tiếng Việt (lời gốc)' : 'Lời gốc'}
-                <textarea lang={originalVietnamese ? 'vi' : undefined} rows={2} maxLength={1000} disabled={busy}
+              <div className="lyric-field">
+                <textarea aria-label={originalVietnamese ? 'Tiếng Việt (lời gốc)' : 'Lời gốc'} lang={originalVietnamese ? 'vi' : undefined} rows={1} maxLength={1000} disabled={busy}
                   className={origLong ? 'too-long' : undefined}
                   value={line.text}
                   onFocus={() => { setSelectedLineIndex(index); showLine(shiftTime(line.time)); }}
                   onChange={event => editLine(line.id, 'text', event.target.value)} />
-                {origLong && <span className="line-warn">Câu dài ({line.text.length} ký tự)</span>}
-              </label>
-              {!originalVietnamese && <label>Tiếng Việt
-                <textarea lang="vi" rows={2} maxLength={1000} disabled={busy}
+                {origLong && <span className="line-warn">Câu dài ({line.text.length})</span>}
+              </div>
+              {!originalVietnamese && <div className="lyric-field">
+                <textarea aria-label="Tiếng Việt" lang="vi" rows={1} maxLength={1000} disabled={busy}
                   className={transLong ? 'too-long' : undefined}
                   value={line.translation}
                   onFocus={() => { setSelectedLineIndex(index); showLine(shiftTime(line.time)); }}
                   onChange={event => editLine(line.id, 'translation', event.target.value)} />
-                {transLong && <span className="line-warn">Câu dài ({line.translation.length} ký tự)</span>}
-              </label>}
+                {transLong && <span className="line-warn">Câu dài ({line.translation.length})</span>}
+              </div>}
             </div>;
           })}
           {!excerpt.length && <p className="secondary">Đoạn này chưa có lời kèm mốc.</p>}
@@ -1884,6 +2721,7 @@ function App() {
           <details>
             <summary>Nguồn phụ đề khác</summary>
             <div className="controls">
+            <button className="action primary" type="button" disabled={busy} onClick={() => loadCaptions('whisper')}>⚡ Chép lời &amp; khớp mốc · RTX GPU</button>
             {segment.youtubeId && !recording && <button className="action" disabled={busy}
               onClick={() => loadCaptions('youtube')}>Lấy phụ đề YouTube</button>}
             <button className="action" disabled={busy} onClick={() => loadCaptions('audio')}>Chép lời từ nhạc · Gemini</button>
@@ -1895,10 +2733,13 @@ function App() {
         </section>
         <section className="export-panel"><h2>Dựng video</h2>
           <label className="tiktok-caption-editor">Mô tả TikTok
-            <textarea rows={5} value={tiktokCaption} disabled={busy} onChange={e => setEditedTikTokCaption(e.target.value)} />
+            <textarea rows={4} value={tiktokCaption} disabled={busy} onChange={e => setEditedTikTokCaption(e.target.value)} />
           </label>
-          <button className="action mini" type="button" onClick={() => copyTikTokCaption(tiktokCaption)}>Chép mô tả TikTok</button>
-          <details><summary>Chỉnh điểm đầu và cuối (giây)</summary>
+          <div className="caption-copy-row">
+            <button className="action mini" type="button" onClick={() => copyTikTokCaption(tiktokCaption)}>Chép mô tả</button>
+            <button className="action mini" type="button" onClick={copyClipTimestamps}>Chép mốc giây (.txt)</button>
+          </div>
+          <details className="export-accordion"><summary>Chỉnh điểm đầu và cuối (giây)</summary>
           <div className="timing">
             <div className="timing-field">
               <label>Bắt đầu (giây)<input type="number" min="0" max={fullDuration || undefined} step="0.001" value={start} disabled={rangeBusy}
@@ -1927,35 +2768,28 @@ function App() {
           <p id="range-status" className="range-status" role="status">{recordingMissing ? (canAutoResolveRecording ? 'Bản nháp sẽ tự tìm lại bản thu khi xuất.' : 'Chọn lại tệp bản thu của bản nháp.') :
             invalidRange ? rangeMessage :
             captionStatus || (captionsStale && validRange ? 'Đang chờ phụ đề khớp với hai mốc mới.' : '')}</p>
-          {!recordingMissing && <p className="secondary" role="status">{recording ? `Bản thu: ${recording}` :
-            clip?.wave ? 'Bản thu tự động đã sẵn sàng.' : 'Bản thu sẽ được tải tự động.'}</p>}
-          <div className="export-opts">
-            <label>Video xuất ra
-              <select value={exportMode} disabled={busy} onChange={e => setExportMode(e.target.value)}>
-                {exportModes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-            <label>Tốc độ phát
-              <select value={playbackSpeed} disabled={busy} onChange={e => setPlaybackSpeed(Number(e.target.value))}>
-                {speedOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-            <label className="check"><input type="checkbox" checked={fadeAudio} disabled={busy}
-              onChange={e => setFadeAudio(e.target.checked)} /> Tăng dần âm lượng ở đầu, giảm dần ở cuối</label>
-            <label className="check"><input type="checkbox" checked={saveSrt} disabled={busy}
-              onChange={e => setSaveSrt(e.target.checked)} /> Lưu kèm tệp phụ đề (.srt)</label>
-          </div>
-          <div className="controls">
-            <SettingTip text="Lưu đoạn và thiết lập vào hàng đợi để xuất sau.">{id =>
-              <button className="action" aria-describedby={id} disabled={exportBlocked} onClick={enqueueExport}>Đưa vào hàng đợi</button>}
-            </SettingTip>
-            <button className="action primary" disabled={Boolean(exportBlockedReason)} onClick={exportVideo}
-              aria-describedby={exportBlockedReason ? 'export-blocked-reason' : undefined}>{audioOnly ? 'Xuất ngay (không phụ đề)' : 'Xuất ngay'}</button>
-          </div>
-          {exportBlockedReason && <p id="export-blocked-reason" className="secondary" role="status">{exportBlockedReason}</p>}
+          <details className="export-accordion">
+            <summary>Tùy chọn xuất: {exportMode === 'both' ? '2 bản' : exportMode === 'audio_only' ? 'Có nhạc' : 'Không tiếng'} · {playbackSpeed}x · {fadeAudio ? 'Fade' : 'Không fade'} · {saveSrt ? 'Kèm .srt' : 'Không .srt'}</summary>
+            <div className="export-opts">
+              <label>Video xuất ra
+                <select value={exportMode} disabled={busy} onChange={e => setExportMode(e.target.value)}>
+                  {exportModes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+              <label>Tốc độ phát
+                <select value={playbackSpeed} disabled={busy} onChange={e => setPlaybackSpeed(Number(e.target.value))}>
+                  {speedOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+              </label>
+              <label className="check"><input type="checkbox" checked={fadeAudio} disabled={busy}
+                onChange={e => setFadeAudio(e.target.checked)} /> Tăng dần âm lượng ở đầu, giảm dần ở cuối</label>
+              <label className="check"><input type="checkbox" checked={saveSrt} disabled={busy}
+                onChange={e => setSaveSrt(e.target.checked)} /> Lưu kèm tệp phụ đề (.srt)</label>
+            </div>
+          </details>
           {queue.length > 0 && <div className="queue-box">
             <div className="queue-head">
-              <strong>Hàng đợi xuất ({queue.length} bài)</strong>
+              <strong>Hàng đợi ({queue.length}) · {driveSynced ? '☁ Drive' : 'Cục bộ'}</strong>
               <button className="action mini primary" type="button" disabled={busy} onClick={runQueue}>Xuất tất cả</button>
             </div>
             {queue.map(item => <div key={item.id} className="queue-item">
@@ -1964,6 +2798,16 @@ function App() {
                 onClick={() => setQueue(prev => prev.filter(q => q.id !== item.id))}>×</button>
             </div>)}
           </div>}
+          <div className="export-sticky-footer">
+            <div className="controls">
+              <SettingTip text="Lưu đoạn và thiết lập vào hàng đợi đồng bộ Drive.">{id =>
+                <button className="action" aria-describedby={id} disabled={exportBlocked} onClick={enqueueExport}>Đưa vào hàng đợi</button>}
+              </SettingTip>
+              <button className="action primary" disabled={Boolean(exportBlockedReason)} onClick={exportVideo}
+                aria-describedby={exportBlockedReason ? 'export-blocked-reason' : undefined}>{audioOnly ? 'Xuất ngay (không sub)' : 'Xuất ngay'}</button>
+            </div>
+            {exportBlockedReason && <p id="export-blocked-reason" className="secondary" role="status">{exportBlockedReason}</p>}
+          </div>
         </section>
       </div>}
       {!libraryView && step === 2 && <section>

@@ -975,3 +975,889 @@ progress { width: min(100%, 440px); accent-color: var(--cyan); }
 .style-accordion .style-options { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
 .lyric-row .line-tools { opacity: 0.22; transition: opacity 0.15s ease; }
 .lyric-row:hover .line-tools, .lyric-row.selected .line-tools, .lyric-row.active .line-tools, .lyric-row:focus-within .line-tools { opacity: 1; }
+
+
+/* === Tiktok Music UI v2 (Dot 1 + Dot 2) === */
+.unified-header {
+  gap: 10px;
+  padding: 9px 14px;
+  flex-wrap: nowrap;
+}
+.brand-btn {
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  color: var(--text);
+}
+.brand-btn:hover { color: var(--cyan); }
+.search-row .compact-search {
+  flex: 0 1 290px;
+  min-width: 170px;
+  padding: 3px 6px 3px 11px;
+}
+.search-clear {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+.search-clear:hover { color: var(--text); background: rgba(255,255,255,0.1); }
+.inline-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline: auto;
+}
+.inline-steps .step-pill {
+  border: 1px solid rgba(196, 181, 253, 0.16);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.inline-steps .step-pill:disabled { opacity: 0.45; cursor: default; }
+.header-right-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.nav-lib-btn.is-active {
+  background: rgba(167, 139, 250, 0.25);
+  border-color: var(--violet);
+  color: #fff;
+}
+
+/* Filter bars & switches */
+.unified-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.filter-bar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.market-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.market-select select {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+}
+.switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.switch-label input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--cyan);
+}
+.back-discover-btn {
+  border-color: rgba(253, 186, 116, 0.45) !important;
+  color: #fed7aa !important;
+}
+
+/* 3-column Home Discovery & Done badge */
+@container discovery (min-width: 980px) {
+  .chart-sections.three-col:not(.single-source) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.row-right-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.row-right-meta > i {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+.done-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  white-space: nowrap;
+}
+
+/* Slim Home Footer */
+.home-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(15, 12, 26, 0.45);
+  border: 1px solid var(--border);
+}
+.home-recent {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.recent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: rgba(36, 31, 61, 0.72);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.recent-chip span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-queue-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sync-badge {
+  font-size: 12px;
+  color: #a5e4ff;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  white-space: nowrap;
+}
+.queue-count-pill {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ede9fe;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(124, 58, 237, 0.25);
+  border: 1px solid rgba(167, 139, 250, 0.5);
+}
+
+/* Timeline Visualizer & Controls */
+.timeline-rail { height: 58px; }
+.timeline-visualizer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  mix-blend-mode: screen;
+}
+.timeline-visualizer.is-active { opacity: 0.92; }
+.clip-bar-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.clip-clock {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.loop-btn.is-on {
+  color: #0c0917;
+  background: linear-gradient(135deg, var(--cyan), var(--violet));
+  border-color: transparent;
+  font-weight: 700;
+}
+.full-audio-mini {
+  width: 210px !important;
+  height: 28px !important;
+}
+.timeline-right-tools {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.shortcut-pill {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(196, 181, 253, 0.16);
+}
+
+/* Poster Clickable Play Overlay */
+.poster-clickable { cursor: pointer; }
+.poster-play-badge {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  gap: 3px;
+  opacity: 0.78;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  pointer-events: none;
+}
+.poster-clickable:hover .poster-play-badge { opacity: 1; transform: translate(-50%, -50%) scale(1.06); }
+.poster-play-badge.is-playing { opacity: 0.32; }
+.poster-clickable:hover .poster-play-badge.is-playing { opacity: 0.95; }
+.poster-play-badge span {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgba(15, 12, 26, 0.72);
+  border: 1px solid rgba(255,255,255,0.28);
+  font-size: 16px;
+}
+.poster-play-badge small {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 12, 26, 0.78);
+  color: #a5e4ff;
+}
+
+/* Compact Subtitles & Middle Column */
+.compact-meta-edit { margin-top: 0; }
+.lyrics-title-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.help-tip {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+  cursor: help;
+}
+.lyrics-head-actions { display: inline-flex; align-items: center; gap: 6px; }
+.lyrics-col-heads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 10px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.lyrics-col-heads.single-col { grid-template-columns: 1fr; }
+.compact-lyrics { max-height: 440px; gap: 6px; }
+.lyric-row.compact-row { padding: 6px 8px; gap: 4px 8px; }
+.lyric-field { min-width: 0; }
+.lyric-row.compact-row textarea {
+  margin-top: 0;
+  padding: 5px 8px;
+  min-height: 30px;
+  line-height: 1.35;
+}
+
+/* Right Column: Export Accordion & Sticky Footer */
+.export-panel { display: flex; flex-direction: column; gap: 8px; }
+.caption-copy-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.export-accordion {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+.export-accordion summary { cursor: pointer; font-weight: 550; }
+.export-sticky-footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.export-sticky-footer .controls { margin-top: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+/* Library Posted Pill */
+.lib-toolbar-right { display: inline-flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+.output-info { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.output-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255,255,255,0.08);
+  color: var(--muted);
+}
+.posted-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.posted-pill.is-posted {
+  color: #ecfdf5;
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+.posted-pill.is-unposted {
+  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+@media (max-width: 1120px) {
+  .unified-header { flex-wrap: wrap; }
+  .inline-steps { order: 3; flex-basis: 100%; justify-content: center; margin-top: 4px; }
+}
+
+
+/* === Tiktok Music UI v3 (Anti-Overlap + Anti-CLS + Studio Visualizer) === */
+html {
+  scrollbar-gutter: stable;
+  overflow-y: scroll;
+}
+.chart-row .cover-fallback { margin-bottom: 0; flex-shrink: 0; font-size: 1.25rem; }
+.unified-header { gap: 8px 10px; }
+.unified-header > * { min-width: 0; }
+.search-row .compact-search { flex: 1 1 210px; max-width: 300px; min-width: 150px; }
+.inline-steps .step-pill { padding: 5px 11px; font-size: 12px; }
+@media (max-width: 1240px) {
+  .unified-header { flex-wrap: wrap; }
+  .search-row .compact-search { max-width: none; }
+  .inline-steps { order: 3; flex-basis: 100%; justify-content: center; margin-top: 2px; }
+}
+.timeline-scale { margin: 5px 4px 0; font-variant-numeric: tabular-nums; }
+.timeline-marks span { min-width: 66px; text-align: right; font-variant-numeric: tabular-nums; }
+.timeline-actions { margin-top: 9px; gap: 8px; align-items: center; }
+.timeline-sep { width: 1px; height: 20px; background: var(--border); margin-inline: 2px; }
+.clip-play-btn { min-width: 120px; justify-content: center; display: inline-flex; align-items: center; }
+.full-play-btn { min-width: 98px; justify-content: center; display: inline-flex; align-items: center; }
+.clip-clock, .full-clock {
+  display: inline-block;
+  min-width: 102px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vol-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  min-height: 28px;
+  border-radius: 9px;
+  background: rgba(15, 12, 26, 0.55);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.vol-control input[type="range"] { width: 64px; height: 4px; margin: 0; accent-color: var(--cyan); cursor: pointer; }
+.poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.poster-play-badge small { min-width: 54px; text-align: center; font-variant-numeric: tabular-nums; }
+.meta-edit.compact-meta-edit { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px; }
+.meta-restore-btn { width: 36px; padding: 0; display: grid; place-items: center; }
+.range-status { min-height: 20px; font-size: 12.5px; color: var(--muted); }
+.status-bar { min-height: 36px; }
+
+
+/* === WaveSurfer.js v7 + AudioMotionAnalyzer === */
+.wavesurfer-rail {
+  position: relative;
+  height: 68px;
+  margin-inline: 2px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(14, 11, 28, 0.96), rgba(20, 16, 40, 0.92));
+  outline: 1px solid var(--border);
+}
+.wavesurfer-host {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+}
+.ws-fallback {
+  z-index: 0;
+  opacity: 0.25;
+}
+.wavesurfer-host ::part(region) {
+  border-block: 1.5px solid rgba(125, 211, 252, 0.85);
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.14);
+}
+.wavesurfer-host ::part(region-handle-left),
+.wavesurfer-host ::part(region-handle-right) {
+  width: 7px !important;
+  background: linear-gradient(180deg, #7dd3fc, #a78bfa) !important;
+  border: 0 !important;
+  border-radius: 3px;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
+}
+.timeline-visualizer-wrap {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  overflow: hidden;
+  border-radius: 6px;
+}
+.timeline-visualizer-wrap.is-active {
+  opacity: 0.95;
+}
+.timeline-visualizer-wrap canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+
+/* === Gemini Model Select === */
+.gemini-dialog label {
+  display: block;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.gemini-dialog select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+
+/* === Symmetric TikTok Wave + Restored Cut Handles === */
+.timeline-rail {
+  position: relative;
+  height: 54px;
+  margin-inline: 8px;
+  overflow: visible;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(14, 11, 28, 0.96), rgba(20, 16, 40, 0.92));
+  outline: 1px solid var(--border);
+}
+.timeline-wave {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.timeline-wave img {
+  width: 100%;
+  height: 100%;
+  opacity: 0.72;
+  filter: saturate(0.95) brightness(1.02);
+}
+.timeline-selection {
+  position: absolute;
+  inset-block: 0;
+  z-index: 2;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.24), rgba(167, 139, 250, 0.30));
+  border-block: 2px solid #7dd3fc;
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.16), 0 0 16px rgba(56, 189, 248, 0.24);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.timeline-selection:active { cursor: grabbing; }
+.timeline-cursor {
+  position: absolute;
+  inset-block: 0;
+  z-index: 3;
+  border-left: 2px solid #f8fafc;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.95);
+  pointer-events: none;
+}
+.timeline-handle {
+  position: absolute;
+  top: -2px;
+  height: calc(100% + 4px);
+  width: 14px;
+  z-index: 4;
+  padding: 0;
+  border-radius: 6px;
+  border: 1.5px solid #e0f2fe;
+  background: linear-gradient(180deg, #38bdf8, #a78bfa);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.timeline-handle.start,
+.timeline-handle.end {
+  transform: translateX(-50%);
+}
+.timeline-handle::before {
+  content: '';
+  display: block;
+  width: 2px;
+  height: 20px;
+  margin: 0 auto;
+  border-radius: 2px;
+  background: rgba(15, 12, 26, 0.82);
+}
+
+/* Dedicated Symmetric TikTok Audio Wave Strip */
+.sym-wave-strip {
+  margin: 7px 8px 0;
+  height: 44px;
+  border-radius: 10px;
+  background: radial-gradient(60% 100% at 50% 50%, rgba(167, 139, 250, 0.14), rgba(14, 11, 28, 0.82));
+  border: 1px solid rgba(196, 181, 253, 0.18);
+  overflow: hidden;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.sym-wave-strip.is-playing {
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.16), inset 0 0 14px rgba(167, 139, 250, 0.12);
+}
+.sym-wave-strip canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+
+/* === Unified Neon Ribbon Waveform (Shutterstock Style) === */
+.sym-wave-strip { display: none !important; }
+.timeline-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.instant-stream-pill {
+  font-size: 11.5px;
+  color: #7dd3fc;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+}
+.timeline-rail.unified-neon-rail {
+  position: relative;
+  height: 76px;
+  margin-inline: 8px;
+  overflow: visible;
+  border-radius: 12px;
+  background: radial-gradient(70% 120% at 50% 50%, rgba(30, 22, 62, 0.96), rgba(8, 6, 20, 0.98));
+  outline: 1px solid rgba(167, 139, 250, 0.28);
+  box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.65);
+}
+.timeline-wave.subtle-bg-wave {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.timeline-wave.subtle-bg-wave img {
+  width: 100%;
+  height: 100%;
+  opacity: 0.24;
+  filter: saturate(0.8) brightness(0.95);
+}
+.neon-ribbon-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.unified-neon-rail .timeline-selection {
+  z-index: 2;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.14), rgba(168, 85, 247, 0.16));
+  border-block: 2px solid #7dd3fc;
+  box-shadow: inset 0 0 22px rgba(56, 189, 248, 0.18), 0 0 18px rgba(56, 189, 248, 0.22);
+}
+.unified-neon-rail .timeline-cursor {
+  z-index: 3;
+}
+.unified-neon-rail .timeline-handle {
+  z-index: 4;
+}
+
+
+/* === Tiktok Music v5: Auto-Grow Lyrics + True 9:16 cqi TikTok Responsive === */
+.timeline-wave,
+.timeline-wave.subtle-bg-wave {
+  display: none !important;
+}
+
+.lyric-row.compact-row textarea {
+  field-sizing: content;
+  min-height: 32px;
+  max-height: 92px;
+  overflow-y: auto;
+  resize: none;
+  line-height: 1.4;
+}
+
+.poster-meta {
+  top: 52.6%;
+  gap: 0.8cqi;
+}
+.poster-meta strong {
+  font-size: 3.95cqi !important;
+  line-height: 1.15;
+}
+.poster-meta span {
+  font-size: 3.42cqi !important;
+  line-height: 1.3;
+}
+.poster figcaption {
+  padding: 1.58cqi 2.1cqi !important;
+  border-radius: 2.63cqi !important;
+}
+.poster figcaption span + span {
+  margin-top: 1.1cqi !important;
+}
+.sweep-bar {
+  height: 0.66cqi !important;
+  margin-top: 1.4cqi !important;
+}
+.poster-play-badge {
+  opacity: 0;
+}
+.poster-clickable:hover .poster-play-badge {
+  opacity: 0.92;
+}
+
+/* Authentic Mobile TikTok 9:16 Safe-Zone Overlay (100% cqi units) */
+.tiktok-top-tabs {
+  position: absolute;
+  top: 4.2%;
+  inset-inline: 8%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4.2cqi;
+  font-size: 3.6cqi;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+}
+.tiktok-top-tabs .tt-active-tab {
+  color: #fff;
+  font-weight: 750;
+  position: relative;
+  padding-bottom: 0.8cqi;
+}
+.tiktok-top-tabs .tt-active-tab::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 20%;
+  right: 20%;
+  height: 0.65cqi;
+  border-radius: 99px;
+  background: #fff;
+}
+.tiktok-bottom-scrim {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 30%;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.52) 55%, rgba(0, 0, 0, 0.78) 100%);
+}
+.tiktok-preview-caption {
+  position: absolute;
+  inset: auto 20% 2.6% 3.6% !important;
+  padding: 0 !important;
+  background: transparent !important;
+  max-height: 24% !important;
+  display: grid;
+  gap: 1.1cqi;
+  font-size: 3.35cqi !important;
+  line-height: 1.32 !important;
+}
+.tiktok-handle {
+  font-size: 3.7cqi;
+  font-weight: 750;
+  color: #fff;
+}
+.tiktok-caption-body {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.94);
+  white-space: pre-wrap;
+}
+.tiktok-music-ticker {
+  font-size: 3.15cqi;
+  color: rgba(255, 255, 255, 0.88);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tiktok-preview-actions {
+  position: absolute;
+  right: 2.8% !important;
+  bottom: 3.2% !important;
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  gap: 2.6cqi !important;
+}
+.tt-avatar {
+  position: relative;
+  width: 10.5cqi;
+  height: 10.5cqi;
+  border-radius: 999px;
+  border: 0.45cqi solid #fff;
+  background: linear-gradient(135deg, #38bdf8, #a855f7);
+  display: grid;
+  place-items: center;
+  font-size: 4.6cqi;
+  font-weight: 700;
+  margin-bottom: 1.2cqi;
+}
+.tt-avatar i {
+  position: absolute;
+  bottom: -1.4cqi;
+  width: 4.2cqi;
+  height: 4.2cqi;
+  border-radius: 999px;
+  background: #fe2c55;
+  color: #fff;
+  font-style: normal;
+  font-size: 3.2cqi;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
+.tiktok-preview-actions > span {
+  width: auto !important;
+  height: auto !important;
+  background: transparent !important;
+  display: grid !important;
+  justify-items: center;
+  gap: 0.4cqi;
+}
+.tiktok-preview-actions > span svg {
+  width: 6.8cqi !important;
+  height: 6.8cqi !important;
+}
+.tiktok-preview-actions > span small {
+  font-size: 2.65cqi;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+}
+.tt-disc {
+  width: 9.6cqi;
+  height: 9.6cqi;
+  border-radius: 999px;
+  background: radial-gradient(circle, #38bdf8 0 26%, #18181b 28% 100%);
+  border: 0.5cqi solid rgba(255, 255, 255, 0.28);
+  display: grid;
+  place-items: center;
+  font-size: 3.4cqi;
+  margin-top: 0.8cqi;
+}
+.tiktok-bottom-bar {
+  position: absolute;
+  bottom: 0.6%;
+  inset-inline: 3%;
+  height: 0.55cqi;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.38);
+}
+
+
+/* === Hybrid GPU Vocal Alignment Badge & Button === */
+.gpu-sync-btn {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.10);
+  font-weight: 600;
+}
+.gpu-sync-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--cyan);
+}
+.gpu-sync-btn.is-syncing {
+  border-color: rgba(167, 139, 250, 0.65);
+  color: #ede9fe;
+  background: rgba(139, 92, 246, 0.22);
+  animation: step-glow 1.4s ease-in-out infinite;
+}
+.gpu-sync-btn.is-synced {
+  border-color: rgba(52, 211, 153, 0.6);
+  color: #d1fae5;
+  background: rgba(16, 185, 129, 0.22);
+}
+
+
+/* === Custom Gemini API Model Row === */
+.custom-model-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.custom-model-row input {
+  flex: 1;
+  margin-top: 0 !important;
+}
+
+
+/* === TikTok Safe-Zone 13% Symmetric + Balanced Wrap === */
+.poster-meta {
+  inset-inline: 13% !important;
+}
+.poster figcaption {
+  left: 13% !important;
+  right: 13% !important;
+  inset-inline: 13% !important;
+  width: auto !important;
+  max-width: 74% !important;
+  padding: 1.5cqi 1.85cqi !important;
+  border-radius: 2.63cqi !important;
+}
+.poster figcaption span {
+  text-wrap: balance;
+}

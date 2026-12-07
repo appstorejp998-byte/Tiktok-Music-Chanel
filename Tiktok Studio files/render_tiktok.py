@@ -39,7 +39,7 @@ FPS = 30
 TEXT_WIDTH = 780
 ARTWORK_SHIFT = 145
 ARTWORK_SCALE = 0.93
-CAPTION_POSITIONS = {"bottom": .62, "middle": .37, "high": .27}
+CAPTION_POSITIONS = {"bottom": .60, "middle": .37, "high": .27}
 POSTER_SCALE = SIZE[0] / 380
 FONT_SCALES = {"small": 0.85, "medium": 1.0, "large": 1.18}
 FONT_FAMILIES = {
@@ -132,17 +132,30 @@ def _truncate_line(line, face, width):
 def poster_lines(text, face, width, max_lines=None):
     lines = []
     for paragraph in text.splitlines():
+        p_lines = []
         line = ""
-        for word in paragraph.split():
+        words = paragraph.split()
+        for word in words:
             for piece in _split_long_token(word, face, width):
                 candidate = f"{line} {piece}" if line else piece
                 if line and face.getlength(candidate) > width:
-                    lines.append(line)
+                    p_lines.append(line)
                     line = piece
                 else:
                     line = candidate
         if line:
-            lines.append(line)
+            p_lines.append(line)
+        # Can deu do dai 2 dong khi 1 cau tu ngat xuong 2 hang (tranh don sat mep phai & rot 1 chu le)
+        if len(p_lines) == 2 and len(words) >= 3:
+            valid = []
+            for i in range(1, len(words)):
+                l1, l2 = " ".join(words[:i]), " ".join(words[i:])
+                w1, w2 = face.getlength(l1), face.getlength(l2)
+                if w1 <= width and w2 <= width:
+                    valid.append((max(w1, w2), abs(w1 - w2), [l1, l2]))
+            if valid:
+                p_lines = min(valid)[2]
+        lines.extend(p_lines)
     if max_lines is not None and len(lines) > max_lines:
         clipped = lines[:max_lines]
         clipped[-1] = _truncate_line(clipped[-1] + " " + lines[max_lines], face, width)
@@ -301,7 +314,7 @@ def render(args):
         y = round((row * 4 + 3) * POSTER_SCALE)
         scanlines.rectangle((0, y, SIZE[0] - 1, round(y + POSTER_SCALE) - 1), fill=(255, 255, 255, 8))
 
-    inset = round(SIZE[0] * .05)
+    inset = round(SIZE[0] * .13)
     width = SIZE[0] - 2 * inset
     meta = Image.new("RGBA", (width, 200))
     title_face = font(round(15 * POSTER_SCALE), True, bool(re.search(r"[\u3400-\u9fff\u3040-\u30ff]", args.title)))
@@ -364,50 +377,57 @@ def render(args):
         frame_at(args.preview).resize((270, 480), Image.Resampling.LANCZOS).save(args.output, format="PNG")
         return
 
-    base_bytes = base.tobytes()
+    base_arr = np.ascontiguousarray(np.asarray(base, dtype=np.uint8))
+    base_view = memoryview(base_arr)
     total_frames = round(args.duration * FPS)
 
     def iter_frame_bytes():
         cue_idx, num_cues = 0, len(caption_layers)
         work_arr = np.empty((SIZE[1], SIZE[0], 3), dtype=np.uint8) if progress else None
-        last_cue_idx, last_span, last_bytes = -1, -1, None
+        work_view = memoryview(work_arr) if progress else None
+        active_cue_idx, last_span = -1, -1
         for frame_index in range(total_frames):
             time = frame_index / FPS
             while cue_idx < num_cues and caption_layers[cue_idx][1] <= time:
                 cue_idx += 1
             if cue_idx < num_cues and caption_layers[cue_idx][0] <= time < caption_layers[cue_idx][1]:
-                start, end, progress_start, _img, composed_arr, composed_bytes, bar_y = caption_layers[cue_idx]
+                start, end, progress_start, _img, composed_arr, _composed_bytes, bar_y = caption_layers[cue_idx]
                 if not progress:
-                    yield composed_bytes
+                    yield memoryview(composed_arr)
                     continue
                 span = max(0, min(bar_width, round(bar_width * (time - progress_start) / max(1e-6, end - progress_start))))
-                if cue_idx == last_cue_idx and span == last_span and last_bytes is not None:
-                    yield last_bytes
-                    continue
-                np.copyto(work_arr, composed_arr)
-                if span > 0:
+                if cue_idx != active_cue_idx or span < last_span:
+                    np.copyto(work_arr, composed_arr)
+                    active_cue_idx = cue_idx
+                    last_span = 0
+                if span > last_span:
                     top, bottom = caption_top + bar_y, min(SIZE[1], caption_top + bar_y + bar_height)
                     if top < bottom:
                         left = (SIZE[0] - span) // 2
                         grad = c0.astype(np.uint8)[None, :] if span == 1 else np.round(c0 + (c1 - c0) * np.linspace(0.0, 1.0, span, dtype=np.float32)[:, None]).astype(np.uint8)
                         work_arr[top:bottom, left:left + span] = grad
-                last_cue_idx, last_span, last_bytes = cue_idx, span, work_arr.tobytes()
-                yield last_bytes
+                    last_span = span
+                yield work_view
             else:
-                yield base_bytes
+                yield base_view
 
     args.output = args.output.resolve()
     staged = args.output.with_name(f".{uuid4().hex}.mp4")
-    codec_attempts = [
+    all_codecs = [
+        ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", "20", "-b:v", "8M", "-maxrate", "12M", "-bufsize", "16M"],
+        ["-c:v", "h264_nvenc", "-preset", "fast", "-b:v", "8M"],
         ["-c:v", "h264_mf", "-b:v", "8M"],
         ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "8M", "-bufsize", "16M"],
     ]
+    preferred = getattr(render, "_cached_codec", None)
+    codec_attempts = ([preferred] + [c for c in all_codecs if c != preferred]) if preferred else all_codecs
     try:
         last_error = ""
         for codec_args in codec_attempts:
             staged.unlink(missing_ok=True)
             ok, err = _run_ffmpeg_encode(_build_ffmpeg_command(codec_args, args.audio, args.duration, staged), iter_frame_bytes)
             if ok:
+                render._cached_codec = codec_args
                 staged.replace(args.output)
                 return
             last_error = err

@@ -36,6 +36,8 @@ let activeChild = null;
 let activeSpotifyLyrics;
 let timelineJob;
 let timelineAbort = null;
+let alignAbort = null;
+let lastStreamUrl = '';
 let timedLyrics;
 const posterCache = new Map();
 const themes = ['classic', 'retro_purple', 'midnight_neon', 'warm_tape', 'ocean_blue', 'rose_dusk', 'mono_tape'];
@@ -59,18 +61,12 @@ from tiktok_ai import ffmpeg, probe_audio
 request = json.load(sys.stdin)
 folder = Path(request["folder"])
 audio = request["audio"]
-duration = probe_audio({"audio": audio})["duration"]
 inputs = [] if request["local"] else [
     "-protocol_whitelist", "file",
     "-format_whitelist", "aac,flac,matroska,mov,mp3,ogg,wav"
 ]
-ffmpeg(*inputs, "-i", audio, "-filter_complex",
-       "[0:a:0]aformat=channel_layouts=mono,aresample=4000,showwavespic=s=1280x96:colors=0xc4b5fd:scale=lin:filter=peak[wave]",
-       "-map", "[wave]", "-frames:v", 1, "-threads:v", 1, "-update", 1, folder / "timeline.png",
-       "-map", "0:a:0", "-vn", "-ac", 2, "-ar", 22050, "-c:a", "pcm_s16le", folder / "timeline.wav")
+ffmpeg(*inputs, "-i", audio, "-vn", "-ac", 2, "-ar", 24000, "-c:a", "pcm_s16le", folder / "timeline.wav")
 playback_duration = probe_audio({"audio": str(folder / "timeline.wav")})["duration"]
-if abs(playback_duration - duration) > 1:
-    raise ValueError("Thời lượng bản nghe không khớp nguồn. Hãy thử tải lại sóng.")
 print(json.dumps({"duration": playback_duration}))
 `;
 
@@ -96,6 +92,8 @@ function cancelActiveTask() {
   activeSpotifyLyrics?.abort(new Error('Đã hủy tác vụ.'));
   timelineAbort?.abort(new Error('Đã hủy tải sóng nhạc.'));
   timelineAbort = null;
+  alignAbort?.abort(new Error('Đã hủy căn khớp.'));
+  alignAbort = null;
   if (activeChild) {
     activeChild._cancelled = true;
     killActiveChild();
@@ -199,6 +197,24 @@ handle('save-gemini-key', value => {
 });
 handle('remove-gemini-key', () => fs.rmSync(geminiKeyFile(), { force: true }));
 
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$/;
+const geminiModelFile = () => path.join(app.getPath('userData'), 'gemini-model.txt');
+function readGeminiModel() {
+  try {
+    const saved = fs.readFileSync(geminiModelFile(), 'utf8').trim();
+    if (GEMINI_MODEL_ID_RE.test(saved)) return saved;
+  } catch {}
+  return DEFAULT_GEMINI_MODEL;
+}
+handle('get-gemini-model', () => readGeminiModel());
+handle('save-gemini-model', value => {
+  const model = typeof value === 'string' ? value.trim() : '';
+  if (!GEMINI_MODEL_ID_RE.test(model)) throw new Error('Mã model Gemini không hợp lệ (chỉ gồm chữ, số, dấu chấm, gạch ngang).');
+  writeCacheFile(geminiModelFile(), staged => fs.writeFileSync(staged, model, 'utf8'));
+  return model;
+});
+
 const spotifyCredentialsFile = () => path.join(app.getPath('userData'), 'spotify-credentials.bin');
 const spotifyEnvironmentNames = ['SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET'];
 const validSpotifyCredentials = credentials => [credentials?.clientId, credentials?.clientSecret].every(
@@ -206,7 +222,7 @@ const validSpotifyCredentials = credentials => [credentials?.clientId, credentia
 );
 
 function engineEnvironment(mode) {
-  const env = { ...process.env, PYTHONUTF8: '1' };
+  const env = { ...process.env, PYTHONUTF8: '1', TIKTOK_GEMINI_MODEL: readGeminiModel() };
   for (const name of Object.keys(env)) {
     if (spotifyEnvironmentNames.includes(name.toUpperCase())) delete env[name];
   }
@@ -266,6 +282,67 @@ const draftPath = name => {
   return path.join(draftsDir(), file);
 };
 
+function syncedDriveRoot() {
+  try {
+    const synced = fs.readFileSync(cachePreference(), 'utf8').trim();
+    if (!path.isAbsolute(synced)) return '';
+    return path.basename(synced).toLowerCase() === 'tiktok music - doan nhac'
+      ? synced
+      : path.join(synced, 'Tiktok Music - Doan nhac');
+  } catch {
+    return '';
+  }
+}
+
+function syncedStateDirs() {
+  const local = app.getPath('userData');
+  const drive = syncedDriveRoot();
+  return drive ? [drive, local] : [local];
+}
+
+function readSyncedJson(filename, fallback) {
+  let driveSynced = Boolean(syncedDriveRoot());
+  let best = null;
+  let bestMtime = -1;
+  for (const dir of syncedStateDirs()) {
+    try {
+      const full = path.join(dir, filename);
+      if (!fs.existsSync(full)) continue;
+      const mtime = fs.statSync(full).mtimeMs;
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+      if (mtime >= bestMtime) {
+        best = parsed;
+        bestMtime = mtime;
+      }
+    } catch {}
+  }
+  return { data: best ?? fallback, driveSynced };
+}
+
+function writeSyncedJson(filename, data) {
+  const payload = JSON.stringify(data, null, 2);
+  let driveOk = false;
+  const drive = syncedDriveRoot();
+  for (const dir of syncedStateDirs()) {
+    try {
+      writeCacheFile(path.join(dir, filename), staged => fs.writeFileSync(staged, payload, 'utf8'));
+      if (drive && dir === drive) driveOk = true;
+    } catch (err) {
+      console.warn('Khong ghi duoc tep dong bo', filename, err.code || err.message);
+    }
+  }
+  return driveOk;
+}
+
+function recordDoneTrack(outName, title, artist) {
+  const base = draftBase(outName);
+  const { data } = readSyncedJson('done-history.json', { items: [] });
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const entry = { base, title: String(title || '').trim(), artist: String(artist || '').trim(), at: Date.now() };
+  const next = [entry, ...items.filter(it => it && it.base !== base)].slice(0, 2000);
+  writeSyncedJson('done-history.json', { items: next });
+}
+
 function listVideos() {
   if (!fs.existsSync(output)) return [];
   return fs.readdirSync(output, { withFileTypes: true })
@@ -297,6 +374,9 @@ function releasePreviewFolder() {
   const oldTimeline = timelineJob;
   timelineAbort?.abort(new Error('Đã đổi bài hát.'));
   timelineAbort = null;
+  alignAbort?.abort(new Error('Đã đổi bài hát.'));
+  alignAbort = null;
+  lastStreamUrl = '';
   folder = '';
   timelineJob = null;
   timedLyrics = null;
@@ -604,6 +684,28 @@ function readSavedSegment(id) {
   return clipCacheFolders().map(root => readClipCache(root, '.segment.json', id)).find(validSegment);
 }
 
+function spotifyMapId(url) {
+  return 'spmap-' + createHash('sha256').update(String(url)).digest('hex');
+}
+function readSpotifyMap(url, expectedDuration = 0) {
+  const id = spotifyMapId(url);
+  for (const root of clipCacheFolders()) {
+    const data = readClipCache(root, '.json', id);
+    if (!data || !(validYoutubeId(data.youtubeId) || (data.audioSource === 'soundcloud' && data.url))) continue;
+    if (expectedDuration > 0 && data.duration > 0 && Math.abs(data.duration - expectedDuration) > 3.5) continue;
+    return data;
+  }
+  return null;
+}
+function saveSpotifyMap(url, mapped) {
+  const id = spotifyMapId(url);
+  for (const root of clipCacheFolders(true)) {
+    try {
+      writeCacheFile(path.join(root, id + '.json'), staged => fs.writeFileSync(staged, JSON.stringify(mapped), 'utf8'));
+    } catch {}
+  }
+}
+
 handle('segment', async track => {
   if (busy) throw new Error('Đang xử lý đoạn nhạc.');
   if (!validTrackMetadata(track)) throw new Error('Thông tin bài hát không hợp lệ.');
@@ -616,59 +718,59 @@ handle('segment', async track => {
       const url = track.lookupUrl || track.sourceUrl;
       if (typeof url !== 'string' || !spotifyTrackUrl.test(url))
         throw new Error('Link bài Spotify không hợp lệ.');
-      if (segment && segment === verifiedSpotifySegment && segment.spotifyUrl === url && folder &&
-          fs.statSync(path.join(folder, 'recording'), { throwIfNoEntry: false })?.isFile()) {
-        return { ...segment, savedPreview: null };
-      }
-      let candidates = [];
-      let spotifyUnconfigured = false;
-      let unavailableSources = [];
-      try {
-        const found = await searchMusic(url);
-        spotifyUnconfigured = found.spotifyUnconfigured;
-        unavailableSources = found.unavailableSources;
-        candidates = found.results.filter(item => item.source === 'spotify' && item.sourceUrl === url && hasRecording(item));
-      } catch {}
-      if (!candidates.length && validTrackMetadata(track)) {
-        try {
-          const fallback = await searchMusic(`${track.title} ${track.artist}`);
-          candidates = fallback.results
-            .filter(item => hasRecording(item))
-            .map(item => item.source === 'spotify' ? item : { ...item, source: 'spotify', sourceUrl: url });
-        } catch {}
-      }
-      preparedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
-      let resolved;
-      if (candidates.length) {
-        const firstCandidate = candidates[0];
-        const request = segmentRequest({ ...track, ...firstCandidate, title: track.title, artist: track.artist,
-          catalogId: track.catalogId, duration: firstCandidate.duration || track.duration });
-        const savedCandidate = readSavedSegment(segmentCacheId(request));
-        if (!savedCandidate || (request.youtubeId && savedCandidate.lyricsLookupVersion !== 3)) {
-          activeSpotifyLyrics = new AbortController();
-          const input = JSON.stringify(request);
-          const result = run('preview-segment', input, undefined, true, activeSpotifyLyrics.signal).catch(() => null);
-          prefetchedLyrics = { input, result };
-        }
-        resolved = await run('resolve-recording', JSON.stringify({ results: candidates, folder: preparedFolder }));
-      } else if (validTrackMetadata(track)) {
-        resolved = await run('resolve-recording', JSON.stringify({
-          sourceUrl: url, lookupUrl: url, title: track.title, artist: track.artist,
-          duration: Number(track.duration) || 0, folder: preparedFolder
-        }));
-      } else {
-        if (spotifyUnconfigured) throw new Error('Spotify chưa được cấu hình.');
-        if (unavailableSources.length) throw new Error('Chưa lấy được bản thu cho bài Spotify này. Hãy thử lại.');
-        throw new Error('Chưa tìm thấy bản thu SoundCloud hoặc YouTube khớp với bài Spotify này.');
-      }
-      activeSpotifyLyrics?.signal.throwIfAborted();
-      const recordingPath = normalizeResolvedRecording(resolved, preparedFolder);
-      if (!resolved?.track || !recordingPath) {
-        throw new Error('Không nhận được bản thu đầy đủ cho bài Spotify này.');
-      }
       spotifyUrl = url;
-      const { youtubeId, audioSource, url: recordingUrl, duration } = resolved.track;
-      track = { ...track, youtubeId, audioSource, url: recordingUrl, duration: duration || track.duration };
+
+      const cachedMap = readSpotifyMap(url, Number(track.duration) || 0);
+      if (cachedMap) {
+        track = {
+          ...track,
+          youtubeId: cachedMap.youtubeId,
+          audioSource: cachedMap.audioSource,
+          url: cachedMap.url,
+          duration: cachedMap.duration || track.duration
+        };
+      } else {
+        activeSpotifyLyrics = new AbortController();
+        let candidates = [];
+        try {
+          const found = await searchMusic(url);
+          candidates = found.results.filter(item => item.source === 'spotify' && item.sourceUrl === url && hasRecording(item));
+        } catch {}
+        if (!candidates.length && validTrackMetadata(track)) {
+          try {
+            const fallback = await searchMusic(`${track.title} ${track.artist}`);
+            candidates = fallback.results
+              .filter(item => hasRecording(item))
+              .map(item => item.source === 'spotify' ? item : { ...item, source: 'spotify', sourceUrl: url });
+          } catch {}
+        }
+        activeSpotifyLyrics?.signal.throwIfAborted();
+
+        if (candidates.length) {
+          const best = candidates[0];
+          const mapped = {
+            youtubeId: best.youtubeId,
+            audioSource: best.audioSource,
+            url: best.url,
+            duration: best.duration || track.duration
+          };
+          saveSpotifyMap(url, mapped);
+          track = { ...track, ...mapped };
+        } else {
+          preparedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
+          const resolved = await run('resolve-recording', JSON.stringify({
+            sourceUrl: url, lookupUrl: url, title: track.title, artist: track.artist,
+            duration: Number(track.duration) || 0, folder: preparedFolder
+          }));
+          const recordingPath = normalizeResolvedRecording(resolved, preparedFolder);
+          if (!resolved?.track || !recordingPath) {
+            throw new Error('Không nhận được bản thu đầy đủ cho bài Spotify này.');
+          }
+          const { youtubeId, audioSource, url: recordingUrl, duration } = resolved.track;
+          saveSpotifyMap(url, { youtubeId, audioSource, url: recordingUrl, duration: duration || track.duration });
+          track = { ...track, youtubeId, audioSource, url: recordingUrl, duration: duration || track.duration };
+        }
+      }
     }
     resetPreview();
     const request = segmentRequest(track);
@@ -816,7 +918,7 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
     }
     if (segmentSnapshot) queuedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-queue-'));
     else folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
-    if (!segmentSnapshot && !audio && timelineJob && mode !== 'preview-translate') {
+    if (!segmentSnapshot && !audio && timelineJob && mode !== 'preview-translate' && mode !== 'preview-captions') {
       await timelineJob.recording.catch(() => {});
     }
     const { title, artist, lines, source, duration: fullDuration } = activeSegment;
@@ -882,6 +984,8 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
       request.geminiKey = readGeminiKey();
     }
     if (mode === 'preview-captions') {
+      if (lastStreamUrl) request.streamUrl = lastStreamUrl;
+      if (folder) request.folder = folder;
       const fullLyrics = captionSource === 'auto' && timedLyrics ? await timedLyrics.promise.catch(() => null) : null;
       if (fullLyrics?.lines.length) {
         const hasLyrics = fullLyrics.lines.some((line, index, rows) =>
@@ -921,6 +1025,7 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
           }
         }
       }
+      try { recordDoneTrack(outName, request.title, request.artist); } catch {}
       return { name: outName, warning: [result.audio_error, result.reviewWarning].filter(Boolean).join(' '),
         reviewedTranslations: result.reviewedTranslations };
     }
@@ -950,13 +1055,93 @@ handle('timed-lyrics', duration => {
   timedLyrics = { duration, promise };
   return promise;
 });
+function restoreFullTimelineCache(workFolder) {
+  if (!cacheId) return null;
+  for (const root of clipCacheFolders()) {
+    try {
+      const metaPath = path.join(root, cacheId + '.timeline.json');
+      const recPath = path.join(root, cacheId + '.recording.bin');
+      if (!fs.existsSync(metaPath) || !fs.existsSync(recPath)) continue;
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (!Number.isFinite(meta?.duration) || meta.duration < 1) continue;
+      if (segment?.duration > 0 && segment.source !== 'local' && !segment.youtubeId && Math.abs(meta.duration - segment.duration) > 3.5) continue;
+      const cachedRec = path.join(workFolder, 'recording');
+      if (!fs.existsSync(cachedRec)) fs.copyFileSync(recPath, cachedRec);
+      return {
+        duration: meta.duration,
+        wave: '',
+        url: pathToFileURL(cachedRec).href,
+        cachedRecording: cachedRec
+      };
+    } catch {}
+  }
+  return null;
+}
+
+function saveFullTimelineCache(workFolder, fullDuration) {
+  if (!cacheId || !Number.isFinite(fullDuration) || fullDuration < 1) return;
+  const srcRec = path.join(workFolder, 'recording');
+  if (!fs.existsSync(srcRec)) return;
+  for (const root of clipCacheFolders(true)) {
+    try {
+      writeCacheFile(path.join(root, cacheId + '.recording.bin'), staged => fs.copyFileSync(srcRec, staged));
+      writeCacheFile(path.join(root, cacheId + '.timeline.json'), staged =>
+        fs.writeFileSync(staged, JSON.stringify({ duration: fullDuration, savedAt: Date.now() }), 'utf8'));
+    } catch {}
+  }
+}
+
+handle('stream-url', async () => {
+  if (!segment) return { url: '', duration: 0 };
+  if (selectedAudio && fs.existsSync(selectedAudio)) {
+    return { url: pathToFileURL(selectedAudio).href, duration: Number(segment.duration) || 0, local: true };
+  }
+  folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
+  const cachedTl = restoreFullTimelineCache(folder);
+  if (cachedTl) {
+    return { url: cachedTl.url, duration: cachedTl.duration, wave: cachedTl.wave, cached: true };
+  }
+  const existingRec = path.join(folder, 'recording');
+  if (fs.existsSync(existingRec)) {
+    return { url: pathToFileURL(existingRec).href, duration: Number(segment.duration) || 0, local: true };
+  }
+  try {
+    const res = await run('stream-url', JSON.stringify({
+      youtubeId: segment.youtubeId || '',
+      recordingUrl: segment.recordingUrl || '',
+      title: segment.title || '',
+      artist: segment.artist || '',
+      duration: Number(segment.duration) || 0
+    }), undefined, true);
+    if (res?.youtubeId && !segment.youtubeId && !segment.recordingUrl) {
+      segment.youtubeId = res.youtubeId;
+    }
+    if (res?.url) lastStreamUrl = res.url;
+    return { url: res?.url || '', duration: Number(res?.duration || segment.duration) || 0 };
+  } catch {
+    return { url: '', duration: Number(segment.duration) || 0 };
+  }
+});
+
 handle('timeline', () => {
   if (timelineJob) return timelineJob.result;
   if (!segment || (segment.source === 'local' && !selectedAudio)) throw new Error('Chọn tệp bản thu trước.');
-  if (busy) throw new Error('Đang xử lý bài hát. Hãy thử tải lại sóng nhạc.');
   folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
   const workFolder = folder;
   const localAudio = selectedAudio;
+
+  if (!localAudio) {
+    const hit = restoreFullTimelineCache(workFolder);
+    if (hit) {
+      const instantJob = {
+        recording: Promise.resolve(hit.cachedRecording),
+        result: Promise.resolve({ duration: hit.duration, wave: hit.wave, url: hit.url })
+      };
+      timelineJob = instantJob;
+      return instantJob.result;
+    }
+  }
+
   const { title, artist, youtubeId, recordingUrl, duration, end } = segment;
   const seedEnd = youtubeId || recordingUrl ? 1 : Math.max(1, Math.min(end || 1, duration || 86400));
   const cached = path.join(workFolder, 'recording');
@@ -969,27 +1154,21 @@ handle('timeline', () => {
   const recording = (async () => {
     if (localAudio) return localAudio;
     if (!fs.existsSync(cached)) await downloadRecording();
-    if ((youtubeId || recordingUrl) && duration > 0) {
-      const probe = () => run('probe-audio', JSON.stringify({ audio: cached }), undefined, true, signal);
-      const existing = await probe().catch(() => null);
-      if (!existing || existing.duration < duration - 2) {
-        await fs.promises.rm(cached, { force: true });
-        await downloadRecording();
-        if ((await probe()).duration < duration - 2) {
-          await fs.promises.rm(cached, { force: true });
-          throw new Error('Bản thu tải về thiếu thời lượng. Hãy thử lại.');
-        }
-      }
-    }
     return cached;
   })();
   const job = { recording, result: recording.then(audio => run('timeline-waveform',
     JSON.stringify({ audio, folder: workFolder, local: Boolean(localAudio) }), undefined, true, signal))
-    .then(({ duration: fullDuration }) => ({
-      duration: fullDuration,
-      wave: 'data:image/png;base64,' + fs.readFileSync(path.join(workFolder, 'timeline.png')).toString('base64'),
-      url: pathToFileURL(path.join(workFolder, 'timeline.wav')).href
-    })).catch(error => {
+    .then(({ duration: fullDuration }) => {
+      if (segment && Number.isFinite(fullDuration) && fullDuration > 0) {
+        segment.duration = fullDuration;
+      }
+      if (!localAudio) saveFullTimelineCache(workFolder, fullDuration);
+      return {
+        duration: fullDuration,
+        wave: '',
+        url: pathToFileURL(path.join(workFolder, 'timeline.wav')).href
+      };
+    }).catch(error => {
       if (timelineJob === job) timelineJob = null;
       throw error;
     }).finally(() => {
@@ -1001,9 +1180,141 @@ handle('timeline', () => {
 handle('preview', (start, end, playbackSpeed) => processClip('preview-audio', start, end, {}, { playbackSpeed }));
 handle('translate', (start, end, edits, swapPronouns, lyricOffset, customLines, captions) =>
   processClip('preview-translate', start, end, edits, { swapPronouns: swapPronouns === true, lyricOffset, customLines, captions }));
+let gpuDaemonProc = null;
+const gpuDaemonInfoPath = () => path.join(os.tmpdir(), 'tiktok_gpu_align_daemon_v2.json');
+
+function ensureGpuDaemon() {
+  if (gpuDaemonProc && !gpuDaemonProc.killed) return;
+  try {
+    const pyBin = typeof pythonExecutable === 'function' ? pythonExecutable() : 'python';
+    const alignScript = path.join(studioDir, 'tiktok_align.py');
+    if (!fs.existsSync(alignScript)) return;
+    gpuDaemonProc = spawn(pyBin, [alignScript, '--daemon', '--parent-pid', String(process.pid)], {
+      cwd: studioDir,
+      env: engineEnvironment('align-captions'),
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    gpuDaemonProc.on('exit', () => { gpuDaemonProc = null; });
+    gpuDaemonProc.unref?.();
+  } catch {}
+}
+
+async function callWarmGpuDaemon(action, payload, signal) {
+  ensureGpuDaemon();
+  const infoFile = gpuDaemonInfoPath();
+  for (let waitIdx = 0; waitIdx < 12; waitIdx++) {
+    if (fs.existsSync(infoFile)) {
+      try {
+        const info = JSON.parse(fs.readFileSync(infoFile, 'utf8'));
+        if (info?.port && info?.token) {
+          const resp = await fetch(`http://127.0.0.1:${info.port}/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Tiktok-Token': String(info.token) },
+            body: JSON.stringify({ action, payload }),
+            signal
+          });
+          if (resp.ok) {
+            const out = await resp.json();
+            if (out?.ok) return out.result;
+          }
+        }
+      } catch (err) {
+        if (signal?.aborted) throw err;
+      }
+    }
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return null;
+}
+
+const isPoisonedHallucination = lines => Array.isArray(lines) && lines.some(l =>
+  /ghiền\s*mì\s*gõ|subscribe\s*cho\s*kênh|bỏ\s*lỡ\s*những\s*video|amara\.org/i.test(String(l?.text || ''))
+);
+
 handle('captions', (start, end, source) => {
-  if (!['auto', 'youtube', 'lrclib', 'audio', 'video'].includes(source)) throw new Error('Nguồn phụ đề không hợp lệ.');
+  if (!['auto', 'youtube', 'lrclib', 'whisper', 'audio', 'video'].includes(source)) throw new Error('Nguồn phụ đề không hợp lệ.');
   return processClip('preview-captions', start, end, {}, { captionSource: source });
+});
+handle('align-captions', async (start, end, customLines = [], forceTranscribe = false) => {
+  if (!segment) return { aligned: false, reason: 'Chưa chọn bài hát.' };
+  const s = Number(start);
+  const e = Number(end);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 1) {
+    return { aligned: false, reason: 'Đoạn chọn chưa hợp lệ.' };
+  }
+  const alignSuffix = `-${s}-${e}.gpu-align-v2.json`;
+  if (!forceTranscribe && cacheId && !selectedAudio) {
+    for (const root of clipCacheFolders()) {
+      const cached = readClipCache(root, alignSuffix);
+      if (cached && cached.aligned === true && Array.isArray(cached.lines) && cached.lines.length > 0 && !isPoisonedHallucination(cached.lines)) {
+        return { ...cached, fromCache: true };
+      }
+    }
+  }
+
+  let audio = selectedAudio && fs.existsSync(selectedAudio) ? selectedAudio : '';
+  if (!audio && folder && fs.existsSync(path.join(folder, 'recording'))) {
+    audio = path.join(folder, 'recording');
+  }
+  const streamUrl = (!audio && typeof lastStreamUrl === 'string' && /^https?:\/\//i.test(lastStreamUrl)) ? lastStreamUrl : '';
+  if (!audio && !streamUrl && timelineJob?.recording) {
+    audio = await timelineJob.recording.catch(() => '');
+  }
+  if ((!audio || !fs.existsSync(audio)) && !streamUrl && forceTranscribe) {
+    folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
+    const workFolder = folder;
+    const recTarget = path.join(workFolder, 'recording');
+    await run('preview-audio', JSON.stringify({
+      title: segment.title, artist: segment.artist,
+      youtubeId: segment.youtubeId, recordingUrl: segment.recordingUrl,
+      duration: segment.duration, start: s, end: Math.min(s + 1, e), folder: workFolder, audio: ''
+    }), undefined, true);
+    if (fs.existsSync(recTarget)) audio = recTarget;
+  }
+  if ((!audio || !fs.existsSync(audio)) && !streamUrl) {
+    return { aligned: false, pendingAudio: true };
+  }
+
+  alignAbort?.abort(new Error('Hủy căn khớp cũ.'));
+  const controller = new AbortController();
+  alignAbort = controller;
+  try {
+    const safeLines = Array.isArray(customLines) ? customLines.map(item => ({
+      id: item?.id,
+      time: Number(item?.time) || 0,
+      text: String(item?.text ?? ''),
+      translation: String(item?.translation ?? ''),
+      manualTranslation: Boolean(item?.manualTranslation),
+      isUserAdded: Boolean(item?.isUserAdded)
+    })) : [];
+
+    const reqPayload = {
+      audio: (audio && fs.existsSync(audio)) ? audio : '',
+      streamUrl,
+      start: s,
+      end: e,
+      duration: Number(segment.duration) || 0,
+      title: segment.title || '',
+      artist: segment.artist || '',
+      customLines: safeLines,
+      allLines: Array.isArray(segment.lines) ? segment.lines : [],
+      forceTranscribe: Boolean(forceTranscribe)
+    };
+
+    // Hit Warm RTX 4060 Daemon directly via HTTP (~0.4s, zero process spawn!), fallback to CLI if needed
+    let res = await callWarmGpuDaemon('align', reqPayload, controller.signal);
+    if (!res) {
+      res = await run('align-captions', JSON.stringify(reqPayload), undefined, true, controller.signal);
+    }
+
+    if (res?.aligned && cacheId && !selectedAudio && !isPoisonedHallucination(res.lines)) {
+      saveClipCache(alignSuffix, res);
+    }
+    return res;
+  } finally {
+    if (alignAbort === controller) alignAbort = null;
+  }
 });
 handle('export', (start, end, edits, lyricOffset, options = {}) =>
   processClip('preview-export', start, end, edits, { ...options, lyricOffset }));
@@ -1070,6 +1381,34 @@ handle('export-cover', async (payload = {}) => {
 });
 handle('cancel-task', cancelActiveTask);
 handle('library', listVideos);
+handle('load-queue', () => {
+  const { data, driveSynced } = readSyncedJson('queue.json', { items: [] });
+  const items = Array.isArray(data?.items) ? data.items.filter(it => it && it.id && it.options) : [];
+  return { items, driveSynced };
+});
+handle('save-queue', items => {
+  const safe = Array.isArray(items) ? items.slice(0, 200) : [];
+  const driveSynced = writeSyncedJson('queue.json', { updatedAt: Date.now(), items: safe });
+  return { driveSynced };
+});
+handle('load-sync-state', () => {
+  const { data: postedData, driveSynced } = readSyncedJson('posted-status.json', {});
+  const posted = postedData && typeof postedData === 'object' ? postedData : {};
+  const { data: doneData } = readSyncedJson('done-history.json', { items: [] });
+  const historyItems = Array.isArray(doneData?.items) ? doneData.items : [];
+  const localBases = listVideos().map(v => draftBase(v.name));
+  return { posted, doneItems: historyItems, localBases, driveSynced };
+});
+handle('set-posted', (name, isPosted) => {
+  const base = draftBase(String(name || ''));
+  if (!base) throw new Error('Ten video khong hop le.');
+  const { data } = readSyncedJson('posted-status.json', {});
+  const posted = data && typeof data === 'object' ? { ...data } : {};
+  if (isPosted) posted[base] = true;
+  else delete posted[base];
+  const driveSynced = writeSyncedJson('posted-status.json', posted);
+  return { posted, driveSynced };
+});
 handle('open-video', async name => {
   const error = await shell.openPath(videoPath(name));
   if (error) throw new Error(error);
@@ -1098,7 +1437,14 @@ handle('delete-video', name => {
 });
 handle('video-url', name => pathToFileURL(videoPath(name)).href);
 
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+
+app.on('will-quit', () => { try { gpuDaemonProc?.kill(); } catch {} });
+
 app.whenReady().then(() => {
+  setTimeout(() => { try { ensureGpuDaemon(); } catch {} }, 600);
   if (app.commandLine.hasSwitch('provision-spotify')) {
     try {
       provisionSpotify();

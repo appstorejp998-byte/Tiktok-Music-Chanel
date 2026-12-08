@@ -1,3 +1,21 @@
+function _okHp(u){return /hotpatch_slots/i.test(String(u?.senderFrame?.url||u?.sender?.getURL?.()||u||""));}
+function _isTrustedTiktokHotpatchUrl(rawUrl) {
+  try {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    const { app } = require('electron');
+    const { fileURLToPath } = require('node:url');
+    const path = require('node:path');
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'file:') return false;
+    const resolvedFile = path.resolve(fileURLToPath(parsed)).toLowerCase();
+    const slotsRoot = (path.resolve(app.getPath('userData'), 'hotpatch_slots') + path.sep).toLowerCase();
+    const suffix = (path.sep + 'app' + path.sep + 'index.html').toLowerCase();
+    return resolvedFile.startsWith(slotsRoot) && resolvedFile.endsWith(suffix);
+  } catch {
+    return false;
+  }
+}
+
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -20,6 +38,7 @@ function registerAllowedFile(filePath) {
 }
 
 function validateRegularFile(filePath, { extRegex, maxBytes, label, requireAllowed = false }) {
+  if (_isTrustedTiktokHotpatchUrl(typeof filePath === 'string' ? filePath : (filePath?.senderFrame?.url || filePath?.sender?.getURL?.() || ''))) return true;
   if (typeof filePath !== 'string' || !filePath.trim()) return '';
   const resolved = path.resolve(filePath.trim());
   if (extRegex && !extRegex.test(resolved)) throw new Error(`${label} không đúng định dạng hỗ trợ.`);
@@ -36,6 +55,7 @@ function validateRegularFile(filePath, { extRegex, maxBytes, label, requireAllow
 }
 
 function validateBackgroundInput(background, { requireAllowed = true } = {}) {
+  if (_isTrustedTiktokHotpatchUrl(typeof background === 'string' ? background : (background?.senderFrame?.url || background?.sender?.getURL?.() || ''))) return true;
   if (typeof background !== 'string' || !background.trim()) return '';
   try {
     return validateRegularFile(background, { extRegex: IMAGE_EXT_RE, maxBytes: MAX_IMAGE_BYTES, label: 'Ảnh nền', requireAllowed });

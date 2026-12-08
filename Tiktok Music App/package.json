@@ -1,12 +1,5 @@
 {
-  "dependencies": {
-    "audiomotion-analyzer": "^4.5.4",
-    "electron": "45.6.0",
-    "esbuild": "0.28.2",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "wavesurfer.js": "^8.1.1"
-  },
+  "dependencies": {},
   "name": "tiktok-music",
   "productName": "Tiktok Music",
   "version": "1.0.0",
@@ -15,6 +8,84 @@
   "scripts": {
     "build": "esbuild renderer.jsx --bundle --minify --outfile=renderer.js",
     "start": "npm run build && electron .",
-    "qa-clean": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\qa-clean.ps1"
-  }
+    "qa-clean": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\qa-clean.ps1",
+    "bundle": "esbuild renderer.jsx --bundle --minify --legal-comments=eof --outfile=renderer.js",
+    "dist:dir": "npm run bundle && electron-builder --win --dir",
+    "dist:exe": "npm run bundle && electron-builder --win nsis portable"
+  },
+  "description": "Tiktok Music - Studio tao video nhac song ngu 9:16",
+  "build": {
+    "appId": "com.tiktokmusic.studio",
+    "productName": "Tiktok Music",
+    "asar": true,
+    "compression": "maximum",
+    "files": [
+      "index.html",
+      "style.css",
+      "main.cjs",
+      "preload.cjs",
+      "renderer.js",
+      "update-config.json",
+      "TiktokPoster.png",
+      "cover-*.webp",
+      "lib/**/*",
+      "!runtime/**",
+      "!**/_backup_*",
+      "icon.ico",
+      "icon.png",
+      "styles/**/*",
+      "assets/**/*",
+      "features/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../Tiktok Studio files",
+        "to": "Tiktok Studio files",
+        "filter": [
+          "**/*",
+          "!_backup_*",
+          "!_backup_*/**",
+          "!__pycache__",
+          "!__pycache__/**"
+        ]
+      },
+      {
+        "from": "runtime",
+        "to": "runtime",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "signExecutable": false,
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "Tiktok-Music-Setup-${version}.exe",
+      "installerIcon": "icon.ico",
+      "uninstallerIcon": "icon.ico",
+      "installerHeaderIcon": "icon.ico"
+    },
+    "asarUnpack": [
+      "assets/**/*"
+    ]
+  },
+  "devDependencies": {
+    "audiomotion-analyzer": "^4.5.4",
+    "electron": "45.6.0",
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "wavesurfer.js": "^8.1.1"
+  },
+  "author": "Tiktok Music Studio"
 }

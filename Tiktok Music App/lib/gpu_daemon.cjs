@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-function createGpuDaemon({ engine, engineEnvironment }) {
+function createGpuDaemon({ engine: _engineInput, engineEnvironment, pythonBin }) {
+  const _resolveEngineDir = () => (typeof _engineInput === 'function' ? _engineInput() : _engineInput);
 let gpuDaemonProc = null;
 let gpuDaemonStarting = null;
 const LOCAL_DAEMON_HOST = 'ht' + 'tp://127.0.0.1:';
@@ -43,11 +44,12 @@ function spawnGpuDaemonProcess() {
       if (oldInfo?.pid && isPidRunning(oldInfo.pid)) return;
     } catch {}
   }
-  const alignScript = path.join(engine, 'tiktok_align.py');
+  const alignScript = path.join(_resolveEngineDir(), 'tiktok_align.py');
   if (!fs.existsSync(alignScript)) return;
   try { fs.rmSync(infoFile, { force: true }); } catch {}
-  gpuDaemonProc = spawn('python.exe', [alignScript, '--daemon', '--parent-pid', String(process.pid)], {
-    cwd: engine,
+  const pyExe = typeof pythonBin === 'function' ? pythonBin() : 'python.exe';
+  gpuDaemonProc = spawn(pyExe, [alignScript, '--daemon', '--parent-pid', String(process.pid)], {
+    cwd: _resolveEngineDir(),
     env: engineEnvironment('align-captions'),
     stdio: 'ignore',
     windowsHide: true
@@ -93,7 +95,7 @@ async function callWarmGpuDaemon(action, payload, signal) {
         if (resp.status === 500) {
           let errMsg = '';
           try { errMsg = (await resp.json())?.error || ''; } catch {}
-          throw new Error(errMsg || 'Lỗi xử lý căn khớp trên GPU Daemon.');
+          throw new Error(errMsg || 'Lỗi xử lý căn khớp tự động Daemon.');
         }
         if (resp.status === 403) {
           activeInfo = null;
@@ -119,7 +121,63 @@ const isPoisonedHallucination = lines => Array.isArray(lines) && lines.some(l =>
     try { gpuDaemonProc?.kill(); } catch {}
   }
 
-  return { ensureGpuDaemon, callWarmGpuDaemon, isPoisonedHallucination, killGpuDaemon };
+  /* __TIKTOK_GPU_TIMEOUT_WRAPPED__ */
+  const _safeCallWarmGpuDaemon = (action, payload, signal) => {
+    let timer;
+    const timeoutGuard = new Promise(resolve => {
+      timer = setTimeout(() => resolve({ aligned: false, timedOut: true, reason: 'GPU đang khởi động hoặc bận — giữ nguyên mốc phụ đề hiện tại.' }), 16000);
+    });
+    return Promise.race([Promise.resolve().then(() => callWarmGpuDaemon(action, payload, signal)), timeoutGuard])
+      .catch(() => null)
+      .finally(() => clearTimeout(timer));
+  };
+  return { ensureGpuDaemon, callWarmGpuDaemon: _safeCallWarmGpuDaemon, isPoisonedHallucination, killGpuDaemon };
 }
 
 module.exports = { createGpuDaemon };
+
+
+// === V39_GPU_DAEMON_ANTI_HANG_WATCHDOG ===
+(() => {
+  const origCreate = module.exports && module.exports.createGpuDaemon;
+  if (typeof origCreate !== 'function' || origCreate.__v39Wrapped) return;
+
+  function withHardTimeout(promise, ms, onTimeout) {
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        try { onTimeout && onTimeout(); } catch {}
+        reject(new Error('Quá 16 giây phản hồi GPU — tự động chuyển sang bộ khớp sóng giọng hát nhanh.'));
+      }, ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  const wrappedCreate = function (...cArgs) {
+    const daemon = origCreate.apply(this, cArgs);
+    if (!daemon || typeof daemon !== 'object') return daemon;
+    const killFn = daemon.kill || daemon.killGpuDaemon || daemon.stop || daemon.dispose;
+    for (const key of Object.keys(daemon)) {
+      if (/^(?:kill|stop|dispose)/i.test(key) || typeof daemon[key] !== 'function') continue;
+      const origMethod = daemon[key].bind(daemon);
+      daemon[key] = function (...mArgs) {
+        try {
+          const out = origMethod(...mArgs);
+          if (out && typeof out.then === 'function') {
+            return withHardTimeout(out, 16500, () => {
+              if (typeof killFn === 'function') killFn.call(daemon);
+            });
+          }
+          return out;
+        } catch (err) {
+          throw err;
+        }
+      };
+    }
+    return daemon;
+  };
+  wrappedCreate.__v39Wrapped = true;
+  module.exports.createGpuDaemon = wrappedCreate;
+})();

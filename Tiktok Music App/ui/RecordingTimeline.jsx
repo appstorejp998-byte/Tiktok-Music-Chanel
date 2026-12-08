@@ -161,7 +161,7 @@ export function NeonRibbonWaveCanvas({ audioRef, active }) {
   return <canvas ref={canvasRef} className={'neon-ribbon-canvas' + (active ? ' is-active' : '')} aria-hidden="true" />;
 }
 
-export function RecordingTimeline({ start, end, duration, onDuration, onCommit, onDragging, onRecording, disabled, unavailable, player, onClock, speed, visualizerAudio, visualizerPlaying, fullPlaying, onFullPlaying, volume, onVolume, clipControls, children }) {
+export function RecordingTimeline({ demoUrl = '', start, end, duration, onDuration, onCommit, onDragging, onRecording, disabled, unavailable, player, onClock, speed, visualizerAudio, visualizerPlaying, fullPlaying, onFullPlaying, volume, onVolume, clipControls, children }) {
   const [recording, setRecording] = useState(null);
   const [streamData, setStreamData] = useState(null);
   const [error, setError] = useState('');
@@ -173,7 +173,7 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
   const drag = useRef(null);
 
   useEffect(() => {
-    if (unavailable) return;
+    if (unavailable || demoUrl) return;
     let current = true;
     setStreamData(null);
     api.streamUrl?.().then(info => {
@@ -183,10 +183,10 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
       onRecording(prev => prev || { url: info.url, duration: info.duration || duration || 0, wave: info.wave || '', streaming: !info.cached });
     }).catch(() => {});
     return () => { current = false; };
-  }, [attempt, unavailable]);
+  }, [attempt, unavailable, demoUrl]);
 
   useEffect(() => {
-    if (unavailable) return;
+    if (unavailable || demoUrl) return;
     let current = true;
     setError('');
     api.timeline().then(data => {
@@ -198,7 +198,7 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
       if (current) setError(err.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
     });
     return () => { current = false; };
-  }, [attempt, unavailable, onDuration, onRecording]);
+  }, [attempt, unavailable, demoUrl, onDuration, onRecording]);
 
   useEffect(() => () => onDragging(false), [onDragging]);
   useEffect(() => { if (player.current) player.current.playbackRate = speed; }, [recording, streamData, player, speed]);
@@ -218,7 +218,7 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
     return () => cancelAnimationFrame(rafId);
   }, [visualizerPlaying, visualizerAudio, duration]);
 
-  const activeMediaUrl = recording?.url || streamData?.url || '';
+  const activeMediaUrl = recording?.url || streamData?.url || demoUrl || '';
   const hasAudioReady = Boolean(activeMediaUrl);
 
   const clamp = (time, min, max) => roundMark(Math.max(min, Math.min(max, time)));
@@ -302,7 +302,7 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
   return <section className="timeline-panel" aria-labelledby="timeline-heading">
     <div className="timeline-head">
       <div className="timeline-title-row">
-        <h2 id="timeline-heading">Chọn đoạn</h2>
+        <h2 id="timeline-heading">Cắt đoạn nhạc</h2>
         {!recording && hasAudioReady && <span className="instant-stream-pill">⚡ Phát trực tiếp tức thì · Đang dựng chi tiết sóng…</span>}
       </div>
       {effDuration > 0 && <div className="timeline-marks" aria-label="Đoạn đang chọn">
@@ -342,7 +342,7 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
             onLostPointerCapture={event => finish(event, false)} />;
         })}
       </>}
-      {!hasAudioReady && effDuration <= 0 && <span className="timeline-empty" role="status">{unavailable ? 'Chọn lại tệp bản thu để hiện sóng nhạc.' :
+      {!hasAudioReady && effDuration <= 0 && <span className="timeline-empty" role="status">{unavailable ? 'Chọn lại tệp nhạc để hiện sóng nhạc.' :
         error || 'Đang kết nối luồng nhạc…'}</span>}
     </div>
     {effDuration > 0 && <div className="timeline-scale" aria-label="Thời lượng toàn bài">
@@ -371,7 +371,7 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
             if (!audio.paused) audio.pause();
             else audio.play().catch(() => setError('Không phát được bản thu toàn bài.'));
           }}>
-          {fullPlaying ? '⏸ Toàn bài' : '▶ Toàn bài'}
+          {fullPlaying ? '⏸ Toàn bài' : '▶ Nghe cả bài'}
         </button>
         <span className="full-clock">{formatFixedMark(cursor)} / {formatFixedMark(effDuration)}</span>
         <label className="vol-control" title="Âm lượng nghe thử">
@@ -385,12 +385,12 @@ export function RecordingTimeline({ start, end, duration, onDuration, onCommit, 
             const length = Math.max(1, Math.min(last - first, effDuration));
             const nextStart = clamp(player.current?.currentTime ?? cursor, 0, effDuration - length);
             onCommit(nextStart, roundMark(nextStart + length));
-          }}>Đặt đoạn tại đây</button>
+          }}>Lấy mốc cắt tại đây</button>
       </>}
       {error && <button type="button" className="action mini" disabled={disabled}
         onClick={() => { setRecording(null); onRecording(null); setCursor(0); setAttempt(value => value + 1); }}>Thử tải lại sóng</button>}
       <div className="timeline-right-tools">
-        <span className="shortcut-pill" title="Phím tắt biên tập">[ ] Cắt nhanh · Space Phát · M Gán mốc</span>
+        <span className="shortcut-pill" title="Phím tắt biên tập">[ ] Đặt đầu/cuối · Phím cách: Nghe · M: Chốt mốc</span>
         {children}
       </div>
     </div>

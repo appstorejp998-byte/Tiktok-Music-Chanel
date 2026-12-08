@@ -1,3 +1,4 @@
+const _TT_MARKET_NAMES = { VN: 'Việt Nam', US: 'Âu Mỹ', KR: 'Hàn Quốc', JP: 'Nhật Bản', GB: 'Anh Quốc', UK: 'Anh Quốc', CN: 'Trung Quốc', TW: 'Đài Loan', TH: 'Thái Lan', GLOBAL: 'Toàn cầu' };
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 const api = window.tiktok;
@@ -48,6 +49,17 @@ export function Settings({ busy, onPickFolder, onModelChange }) {
     return list;
   }, [liveModels]);
 
+  useEffect(() => {
+    const onOpen = () => {
+      setMessage('');
+      setKeyDraft('');
+      dialog.current?.showModal();
+      refreshKeySummary();
+    };
+    window.addEventListener('tiktok-open-ai-settings', onOpen);
+    return () => window.removeEventListener('tiktok-open-ai-settings', onOpen);
+  }, []);
+
   function closePopup() {
     popup.current.hidePopover();
     trigger.current.focus();
@@ -77,7 +89,7 @@ export function Settings({ busy, onPickFolder, onModelChange }) {
       if (!silent) {
         const poolNote = res?.summary?.summaryText ? ` [${res.summary.summaryText}]` : '';
         if (res?.models?.length) {
-          setMessage(`✓ Kết nối tốt!${poolNote} (${res.models.length} model Gemini mở + tự động bọc lót chống lỗi 429).`);
+          setMessage(`✓ Kết nối tốt!${poolNote} (${res.models.length} model Gemini mở + tự động bọc lót chống tạm hết lượt miễn phí trong phút).`);
         } else {
           setMessage(`✓ Đã kích hoạt khóa dự phòng${poolNote}! Sẵn sàng dịch tự động.`);
         }
@@ -94,7 +106,7 @@ export function Settings({ busy, onPickFolder, onModelChange }) {
   async function runKeyAction(mode) {
     const val = keyDraft.trim();
     if ((mode === 'replace' || mode === 'append') && !val) {
-      setMessage('Hãy dán ít nhất 1 khóa API (Gemini AIza..., Groq gsk_..., hoặc OpenRouter sk-or-...) vào ô bên trên.');
+      setMessage('Hãy dán ít nhất 1 mã kết nối AI (Gemini AIza..., Groq gsk_..., hoặc OpenRouter sk-or-...) vào ô bên trên.');
       return;
     }
     setSaving(true);
@@ -162,7 +174,7 @@ export function Settings({ busy, onPickFolder, onModelChange }) {
       }}>
         <h2 id="gemini-heading">Cài đặt Gemini & Đa nguồn AI Dịch</h2>
         <p className="secondary">{configured
-          ? `Đang kích hoạt: ${keySummary.summaryText || 'Đã lưu khóa'} · Tự xoay vòng chống lỗi 429.`
+          ? `Đang kích hoạt: ${keySummary.summaryText || 'Đã lưu khóa'} · Tự xoay vòng chống tạm hết lượt miễn phí trong phút.`
           : 'Hỗ trợ dán 1 hoặc nhiều khóa: Gemini (AIza...), Groq miễn phí 14.400 lượt/ngày (gsk_...), OpenRouter (sk-or-...).'}</p>
         {keySummary.masked?.length > 0 && <p className="secondary" style={{ fontSize: '11.5px', opacity: 0.85 }}>
           {keySummary.masked.join('  |  ')}
@@ -182,7 +194,7 @@ export function Settings({ busy, onPickFolder, onModelChange }) {
             .then(saved => { const m = saved || next; setGeminiModel(m); setMessage('Đã đổi model ưu tiên sang ' + m + '.'); onModelChange?.(m); })
             .catch(err => setMessage(err.message.replace(/^Error invoking remote method '[^']+': Error: /, '')));
         }}>
-          {modelOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          {modelOptions.map(([id, label]) => <option key={id} value={id}>{_TT_MARKET_NAMES[label] || label}</option>)}
           <option value="__custom__">Nhập mã model API khác / tùy chỉnh…</option>
         </select>
         {customMode && <div className="custom-model-row">
@@ -201,7 +213,7 @@ export function Settings({ busy, onPickFolder, onModelChange }) {
             ⚡ Kiểm tra kết nối & trạng thái các khóa
           </button>
         </div>}
-        <label htmlFor="gemini-key">Dán khóa API (có thể dán nhiều khóa, cách nhau bằng xuống dòng hoặc dấu phẩy)</label>
+        <label htmlFor="gemini-key">Dán mã kết nối AI (có thể dán nhiều khóa, cách nhau bằng xuống dòng hoặc dấu phẩy)</label>
         <input id="gemini-key" name="key" type="password" autoComplete="off" spellCheck={false}
           value={keyDraft} onChange={e => setKeyDraft(e.target.value)}
           placeholder="AIza... (Gemini) hoặc gsk_... (Groq miễn phí) hoặc sk-or-..."

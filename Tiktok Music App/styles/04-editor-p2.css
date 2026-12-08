@@ -1,0 +1,114 @@
+.tiktok-preview-actions {
+  position: absolute;
+  right: 2.8% !important;
+  bottom: 3.2% !important;
+  display: flex !important;
+  flex-direction: column;
+  align-items: center;
+  gap: 2.6cqi !important;
+}
+
+.tiktok-preview-actions > span {
+  width: auto !important;
+  height: auto !important;
+  background: transparent !important;
+  display: grid !important;
+  justify-items: center;
+  gap: 0.4cqi;
+}
+
+.tiktok-preview-actions > span svg {
+  width: 6.8cqi !important;
+  height: 6.8cqi !important;
+}
+
+.tiktok-preview-actions > span small {
+  font-size: 2.65cqi;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.tiktok-bottom-bar {
+  position: absolute;
+  bottom: 0.6%;
+  inset-inline: 3%;
+  height: 0.55cqi;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.38);
+}
+
+/* === TikTok Safe-Zone 13% Symmetric + Balanced Wrap === */
+.poster-meta {
+  inset-inline: 13% !important;
+}
+
+.poster figcaption {
+  left: 13% !important;
+  right: 13% !important;
+  inset-inline: 13% !important;
+  width: auto !important;
+  max-width: 74% !important;
+  padding: 1.5cqi 1.85cqi !important;
+  border-radius: 2.63cqi !important;
+}
+
+.poster figcaption span {
+  text-wrap: balance;
+}
+
+/* === Tiktok Music v7: High-Visibility Live Subtitle & Range Status UI (Zero Layout Shift) === */
+@keyframes tt-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 2. Middle Column ("Phu de" Header) Inline Live Pill - Zero Vertical Shift */
+.lyrics-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.lyrics-title-wrap > h3,
+.lyrics-title-wrap > .help-tip {
+  flex-shrink: 0;
+}
+
+.sub-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(350px, 100%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.sub-live-badge > .sub-live-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 3. "Tieng Viet" Column Header Tag & Active Translating Textarea Shimmer */
+.lyrics-col-heads > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.lyric-row textarea.translating-box {
+  border-color: rgba(56, 189, 248, 0.48);
+  background: linear-gradient(90deg, rgba(15, 12, 26, 0.76) 0%, rgba(28, 64, 104, 0.36) 50%, rgba(15, 12, 26, 0.76) 100%);
+  background-size: 200% 100%;
+  animation: tt-box-shimmer 1.75s linear infinite;
+}
+
+.lyric-row textarea.translating-box::placeholder {
+  color: rgba(186, 230, 253, 0.82);
+  font-style: italic;
+}

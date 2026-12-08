@@ -1,0 +1,366 @@
+.app:has(.preview) { width: calc(100% - 32px); }
+
+.preview {
+  grid-template-columns: minmax(240px, 24%) minmax(320px, 1fr) minmax(235px, 280px);
+}
+
+.preview-art { min-width: 0; }
+
+.preview-art .poster { width: min(100%, 380px); margin-inline: auto; }
+
+.preview select { width: 100%; background: var(--input-bg); color: var(--text); padding: 6px; border: 1px solid var(--border); border-radius: 7px; }
+
+.lyrics-top details { margin-left: auto; }
+
+.poster figcaption {
+  position: absolute;
+  inset: 62% 5% auto;
+  z-index: 2;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(10, 8, 18, 0.45);
+  font-family: var(--caption-font, "Segoe UI"), "Segoe UI", sans-serif;
+  font-size: var(--caption-size, 5.65cqi);
+  font-weight: 650;
+  text-align: center;
+  text-shadow: 0 2px 6px #000, 0 1px 2px #000;
+}
+
+.poster[data-sub-pos="middle"] figcaption { inset: 37% 5% auto; }
+
+.poster[data-sub-pos="high"] figcaption { inset: 27% 5% auto; }
+
+.poster figcaption span { display: block; white-space: pre-line; }
+
+.poster figcaption .caption-original { font-size: var(--original-size, 4.26cqi); color: #ead0e0; font-weight: 400; }
+
+.poster figcaption .caption-vi { color: #fff1df; font-weight: 700; }
+
+.poster figcaption span + span { margin-top: 5px; }
+
+.tiktok-preview { position: absolute; inset: 0; z-index: 3; pointer-events: none; color: white; text-shadow: 0 1px 4px #000; }
+
+.tiktok-preview-caption { position: absolute; inset: auto 20% 4% 4%; font-size: 3.5cqi; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 27%; overflow: hidden; padding: 5px; background: rgba(0,0,0,.65); border-radius: 5px; }
+
+.tiktok-preview-actions { position: absolute; right: 3%; bottom: 12%; display: grid; gap: 4cqi; text-align: center; font-size: 7cqi; }
+
+.tiktok-preview-toggle { margin: 8px 0; }
+
+.tiktok-caption-editor { display: grid; gap: 5px; margin-bottom: 6px; }
+
+.tiktok-caption-editor textarea { width: 100%; min-width: 0; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); color: var(--text); }
+
+/* Meta & Style options */
+.preview > .subtitle-editor { container-type: inline-size; }
+
+.subtitle-options-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+
+.subtitle-options-row > label:not(.check) {
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.subtitle-options-row > .option-group { margin-top: 0; }
+
+.subtitle-options-row > .option-group > span { flex-basis: 100%; margin: 0; }
+
+.subtitle-options-row :is(.action, select, .check) { min-block-size: 32px; }
+
+/* Lyrics */
+.lyrics-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 16px 0 8px;
+}
+
+.lyrics-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+.lyrics-top .lyrics-tools { flex-basis: 100%; margin-left: 0; }
+
+.lyrics-tools .lyrics-sync { margin-top: 8px; }
+
+.lyrics-sync strong { font-size: 12px; }
+
+.lyrics-content-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+.lyrics-sync .secondary { margin-top: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.lyrics { max-height: 350px; overflow: auto; padding: 2px 4px; display: flex; flex-direction: column; gap: 8px; }
+
+.lyric-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(15, 12, 26, 0.52);
+  border: 1px solid var(--border);
+}
+
+.lyric-row label:only-of-type { grid-column: 1 / -1; }
+
+.lyric-row.active {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: var(--cyan);
+}
+
+.lyric-row.selected { box-shadow: inset 0 0 0 1px rgba(196, 181, 253, 0.45); }
+
+.lyric-time-col { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+
+.lyric-time { font-family: var(--mono); font-size: 12.5px; font-weight: 650; color: var(--cyan); }
+
+.lyric-row label { font-size: 12px; color: var(--muted); }
+
+.lyric-row textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  margin-top: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.lyric-row textarea.too-long {
+  border-color: var(--peach);
+  box-shadow: 0 0 0 1px rgba(253, 186, 116, 0.4);
+}
+
+/* Right column: Timing, Export, Queue */
+.controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+.export-opts { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
+
+.export-opts > label:not(.check) { display: grid; gap: 4px; }
+
+.export-opts select { width: 100%; min-width: 0; }
+
+.export-opts .check input { flex-shrink: 0; }
+
+.export-panel .controls .action { white-space: normal; }
+
+.queue-box {
+  margin-top: 14px;
+  padding: 11px;
+  border-radius: 12px;
+  background: rgba(15, 12, 26, 0.55);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.queue-head, .queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+/* Video preview dock */
+.dock {
+  width: fit-content;
+  max-width: 100%;
+  margin: 4px auto 0;
+  padding: 12px 16px;
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* === Tiktok Music UI/UX Polish === */
+.section-top-actions { display: flex; align-items: center; gap: 8px; }
+
+.queue-pill { border-color: rgba(167, 139, 250, 0.55); background: rgba(124, 58, 237, 0.2); color: #ede9fe; font-weight: 600; }
+
+.tiktok-preview-actions { gap: 3.4cqi; }
+
+.tiktok-preview-actions span { display: flex; align-items: center; justify-content: center; width: 9cqi; height: 9cqi; border-radius: 999px; background: rgba(0, 0, 0, 0.28); color: #fff; filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.55)); }
+
+.tiktok-preview-actions svg { width: 5.5cqi; height: 5.5cqi; display: block; }
+
+.lyric-row .line-tools { opacity: 0.22; transition: opacity 0.15s ease; }
+
+.lyric-row:hover .line-tools, .lyric-row.selected .line-tools, .lyric-row.active .line-tools, .lyric-row:focus-within .line-tools { opacity: 1; }
+
+/* === Tiktok Music UI v2 (Dot 1 + Dot 2) === */
+.unified-header {
+  gap: 10px;
+  padding: 9px 14px;
+  flex-wrap: nowrap;
+}
+
+.home-queue-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.queue-count-pill {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ede9fe;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(124, 58, 237, 0.25);
+  border: 1px solid rgba(167, 139, 250, 0.5);
+}
+
+/* Compact Subtitles & Middle Column */
+.compact-meta-edit { margin-top: 0; }
+
+.lyrics-title-wrap { display: inline-flex; align-items: center; gap: 6px; }
+
+.lyrics-head-actions { display: inline-flex; align-items: center; gap: 6px; }
+
+.lyrics-col-heads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 10px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.lyrics-col-heads.single-col { grid-template-columns: 1fr; }
+
+.compact-lyrics { max-height: 440px; gap: 6px; }
+
+.lyric-row.compact-row { padding: 6px 8px; gap: 4px 8px; }
+
+.lyric-field { min-width: 0; }
+
+.lyric-row.compact-row textarea {
+  margin-top: 0;
+  padding: 5px 8px;
+  min-height: 30px;
+  line-height: 1.35;
+}
+
+/* Right Column: Export Accordion & Sticky Footer */
+.export-panel { display: flex; flex-direction: column; gap: 8px; }
+
+.caption-copy-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+.export-accordion {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+
+.export-accordion summary { cursor: pointer; font-weight: 550; }
+
+.export-sticky-footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.export-sticky-footer .controls { margin-top: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+/* === Tiktok Music UI v3 (Anti-Overlap + Anti-CLS + Studio Visualizer) === */
+html {
+  scrollbar-gutter: stable;
+  overflow-y: scroll;
+}
+
+.lyric-row.compact-row textarea {
+  field-sizing: content;
+  min-height: 32px;
+  max-height: 92px;
+  overflow-y: auto;
+  resize: none;
+  line-height: 1.4;
+}
+
+.poster figcaption {
+  padding: 1.58cqi 2.1cqi !important;
+  border-radius: 2.63cqi !important;
+}
+
+.poster figcaption span + span {
+  margin-top: 1.1cqi !important;
+}
+
+/* Authentic Mobile TikTok 9:16 Safe-Zone Overlay (100% cqi units) */
+.tiktok-top-tabs {
+  position: absolute;
+  top: 4.2%;
+  inset-inline: 8%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4.2cqi;
+  font-size: 3.6cqi;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+}
+
+.tiktok-top-tabs .tt-active-tab {
+  color: #fff;
+  font-weight: 750;
+  position: relative;
+  padding-bottom: 0.8cqi;
+}
+
+.tiktok-top-tabs .tt-active-tab::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 20%;
+  right: 20%;
+  height: 0.65cqi;
+  border-radius: 99px;
+  background: #fff;
+}
+
+.tiktok-bottom-scrim {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 30%;
+  background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.52) 55%, rgba(0, 0, 0, 0.78) 100%);
+}
+
+.tiktok-preview-caption {
+  position: absolute;
+  inset: auto 20% 2.6% 3.6% !important;
+  padding: 0 !important;
+  background: transparent !important;
+  max-height: 24% !important;
+  display: grid;
+  gap: 1.1cqi;
+  font-size: 3.35cqi !important;
+  line-height: 1.32 !important;
+}
+
+.tiktok-caption-body {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.94);
+  white-space: pre-wrap;
+}
+
+.tiktok-music-ticker {
+  font-size: 3.15cqi;
+  color: rgba(255, 255, 255, 0.88);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

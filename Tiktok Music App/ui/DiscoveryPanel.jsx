@@ -34,8 +34,8 @@ export function DiscoveryPanel({ source, songs, market, expanded, onExpand, busy
           {song.chart.rank && <b>#{song.chart.rank}</b>}
           <Cover track={song}/><span><strong>{song.title}</strong><small>{song.artist}</small></span>
           <div className="row-right-meta">
-            {done && <span className="done-badge">✓ Đã làm</span>}
-            <i>{song.lookupUrl ? 'Tìm bản thu' : 'Chọn'}</i>
+            {done && <span className="done-badge">✓ Đã dựng</span>}
+            <i>{song.lookupUrl ? 'Chọn bài' : 'Chọn'}</i>
           </div>
         </button>;
       })}

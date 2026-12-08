@@ -82,7 +82,7 @@ handle('get-key-summary', () => buildKeySummary());
 handle('save-gemini-key', value => {
   const incoming = parseKeyEntries(value);
   if (!incoming.length) {
-    throw new Error('Hãy dán ít nhất 1 khóa API hợp lệ (Gemini AIza..., Groq gsk_..., hoặc OpenRouter sk-or-...).');
+    throw new Error('Hãy dán ít nhất 1 mã kết nối AI hợp lệ (Gemini AIza..., Groq gsk_..., hoặc OpenRouter sk-or-...).');
   }
   KEY_MODEL_COOLDOWN_UNTIL.clear();
   writeStoredKeysList(incoming);
@@ -92,7 +92,7 @@ handle('save-gemini-key', value => {
 handle('append-gemini-key', value => {
   const incoming = parseKeyEntries(value);
   if (!incoming.length) {
-    throw new Error('Hãy dán khóa API cần thêm vào ô bên trên trước.');
+    throw new Error('Hãy dán mã kết nối AI cần thêm vào ô bên trên trước.');
   }
   const existing = readAllApiKeys().all;
   KEY_MODEL_COOLDOWN_UNTIL.clear();
@@ -136,7 +136,7 @@ handle('save-gemini-model', value => {
 handle('test-gemini-connection', async () => {
   const pools = readAllApiKeys();
   if (!pools.all.length) {
-    throw new Error('Chưa lưu khóa API nào (vẫn dịch được qua chế độ dự phòng miễn phí, hoặc dán khóa Gemini/Groq để dịch AI sâu hơn).');
+    throw new Error('Chưa lưu mã kết nối AI nào (vẫn dịch được qua chế độ dự phòng miễn phí, hoặc dán mã kết nối Gemini/Groq để dịch AI sâu hơn).');
   }
   const current = readGeminiModel();
   let available = [];
@@ -603,7 +603,7 @@ async function getVerifiedLiveModels(apiKey, forceRefresh = false) {
     if (!listRes.ok) {
       let msg = '';
       try { msg = JSON.parse(listRes.text)?.error?.message || ''; } catch {}
-      throw new Error(`Không xác thực được khóa Gemini với AI Studio (HTTP ${listRes.status}${msg ? ': ' + msg : ''}).`);
+      throw new Error(`Không xác thực được mã kết nối Gemini với AI Studio (HTTP ${listRes.status}${msg ? ': ' + msg : ''}).`);
     }
     const parsed = JSON.parse(listRes.text);
     const available = (parsed?.models || [])

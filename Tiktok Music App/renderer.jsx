@@ -1,7 +1,13 @@
+import './features/nle_studio/nleChromeAndStep1.js';
+import './features/nle_studio/nleStep2Editor.js';
+import './features/nle_studio/nleStep3ExportHub.js';
+const _TT_MARKET_NAMES = { VN: 'Việt Nam', US: 'Âu Mỹ', KR: 'Hàn Quốc', JP: 'Nhật Bản', GB: 'Anh Quốc', UK: 'Anh Quốc', CN: 'Trung Quốc', TW: 'Đài Loan', TH: 'Thái Lan', GLOBAL: 'Toàn cầu' };
+import { useTourDemoSong } from './features/onboarding/useTourDemoSong.js';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CLAUSE_HEAD_WORDS, Cover, DANGLING_TAIL_WORDS, DEFAULTS_KEY, INSEPARABLE_VI_PAIRS, SettingTip, StatusLeadIcon, classifyStatusTone, cleanSongTitle, discoveryPreviewCount, discoverySources, exportModes, fallbackTracks, fontFamilies, fontSizes, formatFixedMark, formatMark, formatTime, isLineTooLong, libraryFilters, makeLines, makeTikTokCaption, normalizeKey, platformLabels, readDefaults, readFontFamily, readFontSize, roundMark, speedOptions, splitTextMid, steps, subtitleModes, subtitlePositions, themes, wrapTwoLinesSmart } from './ui/shared.jsx';
 import { Settings } from './ui/SettingsDialog.jsx';
+import { HeaderUpdateButton, HelpGuide, WelcomeTipBanner } from './ui/HelpGuideDialog.jsx';
 import { DiscoveryPanel } from './ui/DiscoveryPanel.jsx';
 import { RecordingTimeline } from './ui/RecordingTimeline.jsx';
 
@@ -129,7 +135,20 @@ function App() {
     captions?.captionRange?.[1] === Number(end);
   const captionsStale = (Boolean(captions) && !captionsMatch) ||
     (manualRange && !captionsMatch);
-  const originalVietnamese = (captionsMatch ? captions.originalVietnamese : undefined) ?? segment?.originalVietnamese ?? false;
+  const isViTextUi = text => {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    if (/[ăđơưảãạằẳẵắặầẩẫấậẻẽẹềểễếệỉĩịỏõọồổỗốộờởỡớợủũụừửữứựỳỷỹỵ]/i.test(s)) return true;
+    return /[àáâêôòóùúìíý]/i.test(s) && /\b(?:anh|em|tình|yêu|không|buông|tìm|đêm|ngày|mùa|đông|xuân|thu|hạ|nắng|mưa|gió|mây|trời|đời|lòng|tim|nhớ|thương|buồn|vui|khóc|cười|mãi|xa|gần|bên|cùng|cho|của|với|những|một|người|ta|mình|nhau)\b/i.test(s);
+  };
+  const nonEmptyCustomLines = customLines.filter(l => l?.text?.trim());
+  const detectedViFromLines = nonEmptyCustomLines.length > 0
+    ? (nonEmptyCustomLines.filter(l => isViTextUi(l.text)).length >= Math.max(1, Math.ceil(nonEmptyCustomLines.length / 3)))
+    : undefined;
+  const originalVietnamese = detectedViFromLines
+    ?? (captionsMatch ? captions.originalVietnamese : undefined)
+    ?? segment?.originalVietnamese
+    ?? isViTextUi(segment?.title);
   const rangeBusy = busy && !captionTask;
   const rangeLength = Math.round((Number(end) - Number(start)) * 1000) / 1000;
   const validRange = Boolean(start.trim() && end.trim() && Number(start) >= 0 && Number(end) <= Math.min(fullDuration || 86400, 86400) &&
@@ -193,14 +212,42 @@ function App() {
     return () => { current = false; clearTimeout(timer); };
   }, [searchFocused, canSuggest, composingQuery, busy, suggestionTerm]);
 
+  const actSeq = useRef(0);
+
+  function abortActiveWork() {
+    actSeq.current++;
+    rangeRevision.current++;
+    searchRevision.current++;
+    if (pending.current || busy || captionTask || gpuSyncInFlightRef.current) {
+      api.cancelTask?.().catch(() => {});
+    }
+    pending.current = false;
+    gpuSyncInFlightRef.current = false;
+    gpuSyncRef.current = '';
+    setGpuSyncState({ key: '', status: 'idle', detail: '' });
+    setBusy(false);
+    setCaptionTask(false);
+  }
+
   async function act(message, action, report = setStatus) {
     if (pending.current) return;
+    const mySeq = ++actSeq.current;
     pending.current = true;
     setBusy(true);
     report(message);
     try { await action(); }
-    catch (error) { report(error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')); }
-    finally { pending.current = false; setBusy(false); }
+    catch (error) {
+      if (mySeq === actSeq.current) {
+        const msg = (error?.message || '').replace(/^Error invoking remote method '[^']+': Error: /, '');
+        report(/đã hủy/i.test(msg) ? '' : msg);
+      }
+    }
+    finally {
+      if (mySeq === actSeq.current) {
+        pending.current = false;
+        setBusy(false);
+      }
+    }
   }
 
   function navigate(next) {
@@ -1007,7 +1054,7 @@ function App() {
     }));
     const engineName = Array.isArray(translated) ? translated.find(it => it?.engine)?.engine : '';
     report(usedFallback
-      ? '✓ Đã dịch tự động qua cổng dự phòng (Khóa AI đang nghỉ 429 — có thể Xuất ngay).'
+      ? '✓ Đã tự động dịch xong lời tiếng Việt (Cổng dự phòng — sẵn sàng xuất video).'
       : (engineName && !/^gemini-/i.test(engineName) ? `✓ Đã dịch xong qua ${engineName}.` : '✓ Đã cập nhật bản dịch tiếng Việt.'));
   }
 
@@ -1048,13 +1095,22 @@ function App() {
     const revision = rangeRevision.current;
     gpuSyncRef.current = rangeKey;
     gpuSyncInFlightRef.current = true;
-    setGpuSyncState({ key: rangeKey, status: 'syncing', detail: '⚡ Đang tự động khớp giọng hát trên GPU…' });
-    if (manual) setCaptionStatus('⚡ Đang căn khớp mốc phụ đề theo giọng hát trên GPU…');
+    setGpuSyncState({ key: rangeKey, status: 'syncing', detail: '⚡ Đang tự động khớp giọng hát tự động…' });
+    if (manual) setCaptionStatus('⚡ Đang tự căn chữ khớp theo giọng hát…');
 
     try {
       const snapshot = customLines;
       const payloadLines = customLines.map(item => ({ ...item, time: shiftTime(item.time) }));
-      const res = await api.alignCaptions?.(first, last, payloadLines, false);
+      let uiGpuTimer;
+      const res = await Promise.race([
+        Promise.resolve(api.alignCaptions?.(first, last, payloadLines, false)),
+        new Promise(resolve => {
+          uiGpuTimer = setTimeout(() => {
+            api.cancelTask?.().catch(() => {});
+            resolve({ aligned: false, timedOut: true, reason: '✓ Giữ nguyên mốc phụ đề hiện tại (GPU phản hồi chậm).' });
+          }, 18000);
+        })
+      ]).finally(() => clearTimeout(uiGpuTimer));
       if (revision !== rangeRevision.current) return;
 
       if (res?.pendingAudio) {
@@ -1072,8 +1128,9 @@ function App() {
           gpuSyncRef.current = '';
         }
         const msg = res?.reason || 'Giữ nguyên mốc phụ đề hiện tại.';
-        setGpuSyncState({ key: hasLocalClip ? rangeKey : '', status: 'idle', detail: msg });
+        setGpuSyncState({ key: (hasLocalClip || res?.timedOut) ? rangeKey : '', status: 'idle', detail: msg });
         if (manual) setCaptionStatus(msg);
+        else setCaptionStatus(prev => /căn khớp|khớp giọng/i.test(prev) ? '' : prev);
         return;
       }
 
@@ -1254,7 +1311,7 @@ function App() {
         }
         if (!current()) return;
         setCaptions(previous => ({ ...previous, needsTranslation: false }));
-        report(count ? `Đã cập nhật ${count} dòng phụ đề cho đoạn này.` : 'Đoạn này không có lời.');
+        report(count ? `✓ Đã cập nhật ${count} dòng phụ đề cho đoạn này.` : 'Đoạn này là nhạc dạo hoặc chưa có tiếng hát rõ (hãy kéo khung xanh sang đoạn điệp khúc hoặc bấm Dán lời).');
       } catch (error) {
         if (current()) setCaptionError(true);
         throw error;
@@ -1288,7 +1345,8 @@ function App() {
     return {
       title,
       artist,
-      subtitleMode,
+      subtitleMode: originalVietnamese ? 'vi_only' : subtitleMode,
+      originalVietnamese,
       fontSize,
       fontFamily,
       subtitlePosition,
@@ -1300,7 +1358,7 @@ function App() {
       backgroundImage,
       saveSrt,
       customLines: payload,
-      captions: captionsMatch ? captions : null,
+      captions: captionsMatch ? { ...captions, originalVietnamese } : (originalVietnamese ? { originalVietnamese: true } : null),
       draft: {
         track,
         segment,
@@ -1392,19 +1450,19 @@ function App() {
       options.recordingToken = await api.queueRecording();
       const id = nextLineId();
       setQueue(prev => [...prev, { id, title: options.title, artist: options.artist, start: range[0], end: range[1], options }]);
-      setStatus(`Đã đưa "${options.title}" vào hàng đợi (${queue.length + 1} bài).`);
+      setStatus(`Đã đưa "${options.title}" vào danh sách chờ (${queue.length + 1} bài).`);
     });
   }
 
   function runQueue() {
     if (!queue.length) return;
     const items = [...queue];
-    act(`Đang xuất hàng đợi (1/${items.length}): ${items[0].title}…`, async () => {
+    act(`Đang xuất danh sách chờ (1/${items.length}): ${items[0].title}…`, async () => {
       const failed = [];
       let succeeded = 0;
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
-        setStatus(`Đang xuất hàng đợi (${i + 1}/${items.length}): ${item.title}…`);
+        setStatus(`Đang xuất danh sách chờ (${i + 1}/${items.length}): ${item.title}…`);
         try {
           await api.export(item.start, item.end, {}, 0, item.options);
           succeeded++;
@@ -1417,7 +1475,7 @@ function App() {
       }
       setStatus(failed.length
         ? `Đã xuất ${succeeded}/${items.length} video. Lỗi (${failed.length}): ${failed.join(', ')}.`
-        : `Đã xuất xong toàn bộ ${items.length} video trong hàng đợi.`);
+        : `Đã xuất xong toàn bộ ${items.length} video trong danh sách chờ.`);
     });
   }
 
@@ -1426,12 +1484,13 @@ function App() {
     (segment?.lookupUrl || segment?.sourceUrl || track?.lookupUrl || track?.sourceUrl ||
       (segment?.title && segment?.artist) || (track?.title && track?.artist))
   );
-  const exportBlocked = busy || draggingRange || !validRange || captionsStale || captionError || captions?.needsTranslation ||
+  const exportBlocked = Boolean(segment?.isTourDemo) || busy || draggingRange || !validRange || captionsStale || captionError || captions?.needsTranslation ||
     (recordingMissing && !canAutoResolveRecording);
   const canExportRemoteDraft = Boolean(segment && reopenedDraftSegment.current === segment &&
     segment.source !== 'local' && segment.title?.trim() && segment.artist?.trim());
   let exportBlockedReason = '';
-  if (busy) exportBlockedReason = 'Đang xử lý tác vụ khác.';
+  if (segment?.isTourDemo) exportBlockedReason = 'Đang tải nguồn nhạc thật cho bài mẫu A Thousand Years (hoặc hãy chọn 1 bài hát bất kỳ)…';
+  else if (busy) exportBlockedReason = 'Đang xử lý tác vụ khác.';
   else if (draggingRange) exportBlockedReason = 'Thả tay kéo để chốt đoạn xuất.';
   else if (!validRange) exportBlockedReason = rangeMessage;
   else if (!canExportRemoteDraft && exportBlocked) {
@@ -1445,7 +1504,7 @@ function App() {
     (lines[index + 1] ? shiftTime(lines[index + 1].time) : Infinity) > Number(start));
 
   useEffect(() => {
-    if (step !== 1 || libraryView || busy || draggingRange || !segment || recordingMissing) return;
+    if (step !== 1 || libraryView || busy || draggingRange || !segment || segment.isTourDemo || recordingMissing) return;
     const first = Number(start);
     const last = Number(end);
     if (!validRange) return;
@@ -1512,7 +1571,7 @@ function App() {
 
   useEffect(() => {
     // Wait until audio (`clip?.url`) is ready so Step 1 startup & Gemini translation run with zero competition!
-    if (step !== 1 || libraryView || !clip?.url || !validRange || captionTask || draggingRange || recordingMissing) return;
+    if (step !== 1 || libraryView || segment?.isTourDemo || !clip?.url || clip?.streaming || !validRange || captionTask || draggingRange || recordingMissing) return;
     if (!excerpt.length) return;
     if (hasHallucinationSpam(excerpt)) {
       automaticRange.current = null;
@@ -1535,7 +1594,7 @@ function App() {
 
   useEffect(() => {
     const duration = fullDuration || (!recording ? segment?.duration : 0);
-    if (step !== 1 || libraryView || recordingMissing || !(duration >= 1)) return;
+    if (step !== 1 || libraryView || segment?.isTourDemo || recordingMissing || !(duration >= 1)) return;
     let current = true;
     api.timedLyrics(duration).then(data => {
       if (!current) return;
@@ -1771,7 +1830,7 @@ function App() {
   const itunesMarkets = [...new Set((discoveryBySource.itunes || []).map(s => s.chart?.market).filter(Boolean))];
   const longLineCount = excerpt.filter(l => isLineTooLong(l.text) || (!originalVietnamese && isLineTooLong(l.translation))).length;
   const rangeStatusText = recordingMissing
-    ? (canAutoResolveRecording ? 'Bản nháp sẽ tự tìm lại bản thu khi xuất.' : 'Chọn lại tệp bản thu của bản nháp.')
+    ? (canAutoResolveRecording ? 'Bản nháp sẽ tự tìm lại bản thu khi xuất.' : 'Chọn lại tệp nhạc của bản nháp.')
     : invalidRange ? rangeMessage
     : captionStatus || (captionsStale && validRange ? 'Đang chờ phụ đề khớp với hai mốc mới.' : '');
   const rangeStatusTone = classifyStatusTone(rangeStatusText, {
@@ -1879,9 +1938,240 @@ function App() {
     });
   };
 
+  // === Interactive Tour Stage Sync & Instant Playable Demo Song ("A Thousand Years - Christina Perri") ===
+  const demoLoadingRef = useRef(false);
+  const demoBlobUrlRef = useRef('');
+  const segmentRef = useRef(null);
+  segmentRef.current = segment;
+
+  useTourDemoSong({ segment: typeof segment !== 'undefined' ? segment : undefined, recording: typeof recording !== 'undefined' ? recording : undefined, setLibraryView: typeof setLibraryView !== 'undefined' ? setLibraryView : undefined, setStep: typeof setStep !== 'undefined' ? setStep : undefined, setTrack: typeof setTrack !== 'undefined' ? setTrack : undefined, setRecordings: typeof setRecordings !== 'undefined' ? setRecordings : undefined, setRecording: typeof setRecording !== 'undefined' ? setRecording : undefined, setDisplayTitle: typeof setDisplayTitle !== 'undefined' ? setDisplayTitle : undefined, setDisplayArtist: typeof setDisplayArtist !== 'undefined' ? setDisplayArtist : undefined, setStart: typeof setStart !== 'undefined' ? setStart : undefined, setEnd: typeof setEnd !== 'undefined' ? setEnd : undefined, setSegment: typeof setSegment !== 'undefined' ? setSegment : undefined, setFullLyrics: typeof setFullLyrics !== 'undefined' ? setFullLyrics : undefined, setCustomLines: typeof setCustomLines !== 'undefined' ? setCustomLines : undefined, setCaptions: typeof setCaptions !== 'undefined' ? setCaptions : undefined, setCaptionError: typeof setCaptionError !== 'undefined' ? setCaptionError : undefined, setCaptionStatus: typeof setCaptionStatus !== 'undefined' ? setCaptionStatus : undefined, setStatus: typeof setStatus !== 'undefined' ? setStatus : undefined, translationMemory: typeof translationMemory !== 'undefined' ? translationMemory : undefined, normalizeKey: typeof normalizeKey !== 'undefined' ? normalizeKey : undefined, extraAudioSetters: [], demoObjSetters: [typeof setBackgroundImage !== 'undefined' ? setBackgroundImage : undefined, typeof setResult !== 'undefined' ? setResult : undefined], demoArrSetters: [], demoBoolSetters: [typeof setCaptionTask !== 'undefined' ? setCaptionTask : undefined] }, typeof chooseSong === 'function' ? chooseSong : undefined);
+  useEffect(() => {
+    function getInstantDemoWavUrl() {
+      if (demoBlobUrlRef.current) return demoBlobUrlRef.current;
+      const sampleRate = 8000;
+      const durationSec = 96;
+      const numSamples = sampleRate * durationSec;
+      const buffer = new ArrayBuffer(44 + numSamples * 2);
+      const view = new DataView(buffer);
+      const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + numSamples * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, numSamples * 2, true);
+
+      const chordRoots = [233.08, 174.61, 196.00, 311.13];
+      const beatDur = 0.65;
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const beatIdx = Math.floor(t / beatDur);
+        const beatPhase = (t % beatDur) / beatDur;
+        const chordIdx = Math.floor(beatIdx / 6) % chordRoots.length;
+        const root = chordRoots[chordIdx];
+        const arpMult = [1, 1.25, 1.5, 2, 1.5, 1.25][beatIdx % 6];
+        const freq = root * arpMult;
+
+        const noteEnv = Math.exp(-3.4 * beatPhase) * (1 - Math.exp(-65 * beatPhase));
+        const isChorus = (t >= 47.5 && t <= 75.5);
+        const sectionGain = isChorus ? 0.78 : (t < 8 ? 0.25 + 0.05 * t : 0.44);
+        const phraseMod = 0.62 + 0.38 * Math.abs(Math.sin(t * 1.85) * Math.cos(t * 0.73));
+
+        const sig = (
+          0.68 * Math.sin(2 * Math.PI * freq * t) +
+          0.22 * Math.sin(4 * Math.PI * freq * t) +
+          0.10 * Math.sin(2 * Math.PI * (root * 0.5) * t)
+        ) * noteEnv * sectionGain * phraseMod;
+
+        const pcm = Math.max(-32767, Math.min(32767, Math.round(sig * 26000)));
+        view.setInt16(44 + i * 2, pcm, true);
+      }
+
+      const blob = new Blob([buffer], { type: 'audio/wav' });
+      demoBlobUrlRef.current = URL.createObjectURL(blob);
+      return demoBlobUrlRef.current;
+    }
+
+    const DEMO_LYRICS = [
+      { time: 21.5, text: 'Heart beats fast', translation: 'Tim đập thật nhanh' },
+      { time: 25.2, text: 'Colors and promises', translation: 'Sắc màu và những lời hứa' },
+      { time: 29.4, text: 'How to be brave?', translation: 'Làm sao để đủ can đảm đây?' },
+      { time: 33.0, text: 'How can I love when I am afraid to fall?', translation: 'Sao có thể yêu khi lòng còn sợ vấp ngã?' },
+      { time: 40.5, text: 'But watching you stand alone', translation: 'Nhưng khi nhìn anh đứng lẻ loi một mình' },
+      { time: 44.6, text: 'All of my doubt suddenly goes away somehow', translation: 'Mọi hoài nghi trong em bỗng tan biến tự lúc nào' },
+      { time: 48.5, text: 'One step closer', translation: 'Tiến thêm một bước gần hơn' },
+      { time: 52.3, text: 'I have died every day waiting for you', translation: 'Em như lặng chết từng ngày để chờ đợi anh' },
+      { time: 58.6, text: "Darling, don't be afraid, I have loved you", translation: 'Người yêu ơi đừng sợ nhé, em đã yêu anh' },
+      { time: 64.2, text: 'For a thousand years', translation: 'Suốt một ngàn năm qua' },
+      { time: 68.5, text: "I'll love you for a thousand more", translation: 'Và sẽ còn yêu anh thêm ngàn năm sau nữa' },
+      { time: 77.0, text: 'Time stands still', translation: 'Thời gian như ngừng trôi' },
+      { time: 80.8, text: 'Beauty in all she is', translation: 'Vẻ đẹp trong từng khoảnh khắc' }
+    ];
+
+    const onTourStageSync = async ev => {
+      const targetStage = Number(ev?.detail?.stageIdx ?? -1);
+      if (targetStage === 0) {
+        setLibraryView(false);
+        setStep(0);
+        return;
+      }
+      if (targetStage === 1 || targetStage === 2) {
+        setLibraryView(false);
+        const curSeg = segmentRef.current;
+        const hasRealLoadedSong = Boolean(
+          curSeg && !curSeg.isTourDemo &&
+          (clip?.url || curSeg.youtubeId || curSeg.recordingUrl || (curSeg.source === 'local' && recording))
+        );
+        if (hasRealLoadedSong) {
+          (window.__TT_TOUR_STAGE3__ ? undefined : setStep(1));
+          return;
+        }
+        if (curSeg?.isTourDemo && clip?.url) {
+          (window.__TT_TOUR_STAGE3__ ? undefined : setStep(1));
+        } else {
+          const wavUrl = getInstantDemoWavUrl();
+          const demoTitle = 'A Thousand Years';
+          const demoArtist = 'Christina Perri';
+          const demoStart = 48.0;
+          const demoEnd = 74.5;
+          const demoDuration = 96;
+
+          player.current?.pause();
+          clearClip();
+          resetRangeMode();
+
+          const seededLines = DEMO_LYRICS.map((row, idx) => ({
+            id: 'demo-aty-' + idx,
+            time: row.time,
+            text: row.text,
+            translation: row.translation,
+            manualTranslation: true
+          }));
+          for (const row of DEMO_LYRICS) {
+            const nk = normalizeKey(row.text);
+            if (nk) translationMemory.current.set(nk, { tr: row.translation, manual: true });
+          }
+          coveredAudioSpans.current = [[0, 86400]];
+          automaticRange.current = JSON.stringify([demoStart, demoEnd]);
+
+          const demoSeg = {
+            id: 'tour-demo-a-thousand-years',
+            isTourDemo: true,
+            title: demoTitle,
+            artist: demoArtist,
+            duration: demoDuration,
+            start: demoStart,
+            end: demoEnd,
+            suggested: true,
+            originalVietnamese: false,
+            source: 'tour-demo',
+            lines: DEMO_LYRICS
+          };
+          segmentRef.current = demoSeg;
+
+          setTrack({ title: demoTitle, artist: demoArtist, duration: demoDuration });
+          setRecording('');
+          setDisplayTitle(demoTitle);
+          setEditedTikTokCaption(null);
+          setDisplayArtist(demoArtist);
+          setStart(String(demoStart));
+          setEnd(String(demoEnd));
+          setFullDuration(demoDuration);
+          setClip({ url: wavUrl, duration: demoDuration, wave: '', streaming: false, isDemoSynth: true });
+          setSegment(demoSeg);
+          setFullLyrics({ lines: DEMO_LYRICS, originalVietnamese: false });
+          setCustomLines(seededLines);
+          setCaptions({ originalVietnamese: false, captionRange: [demoStart, demoEnd], needsTranslation: false });
+          setCaptionError(false);
+          setCaptionStatus('🎵 Bài mẫu A Thousand Years (kéo 2 đầu thanh xanh hoặc bấm Phím cách (Space) nghe thử — đang tải bản hát thật ở nền…)');
+          setStatus('🎵 Đã mở bài mẫu A Thousand Years — đang tải nguồn nhạc giọng hát thật ở nền…');
+          (window.__TT_TOUR_STAGE3__ ? undefined : setStep(1));
+        }
+
+        if (demoLoadingRef.current || pending.current) return;
+        demoLoadingRef.current = true;
+        try {
+          const found = await api.search('A Thousand Years Christina Perri');
+          if (!segmentRef.current?.isTourDemo || pending.current) return;
+
+          const list = Array.isArray(found?.results) ? found.results
+            : (Array.isArray(found?.tracks) ? found.tracks : (Array.isArray(found) ? found : []));
+          const matching = list.filter(t => /thousand\s+years/i.test(t?.title || t?.videoTitle || ''));
+          const pool = matching.length ? matching : list;
+          const bestTrack =
+            pool.find(t => (t?.youtubeId || t?.audioSource === 'soundcloud') && /perri/i.test(t?.artist || '') && (!t?.duration || (t.duration >= 240 && t.duration <= 340))) ||
+            pool.find(t => t?.youtubeId || t?.audioSource === 'soundcloud') ||
+            pool[0];
+          if (!bestTrack || pending.current || !segmentRef.current?.isTourDemo) return;
+
+          const realSeg = await api.segment(bestTrack);
+          if (!realSeg || !segmentRef.current?.isTourDemo) return;
+
+          const demoTitle = 'A Thousand Years';
+          const demoArtist = 'Christina Perri';
+          const demoStart = 48.0;
+          const demoEnd = 74.5;
+
+          player.current?.pause();
+          clearClip();
+          resetRangeMode();
+
+          for (const row of DEMO_LYRICS) {
+            const nk = normalizeKey(row.text);
+            if (nk) translationMemory.current.set(nk, { tr: row.translation, manual: false });
+          }
+
+          segmentRef.current = realSeg;
+          setTrack(bestTrack);
+          if (Array.isArray(realSeg.lines) && realSeg.lines.some(l => l?.text?.trim())) {
+            coveredAudioSpans.current = [[0, Math.max(realSeg.duration || 0, 86400)]];
+            setCustomLines(hydrateLinesWithMemory(makeLines(realSeg.lines, nextLineId)));
+          } else {
+            setCustomLines(hydrateLinesWithMemory(makeLines(DEMO_LYRICS, nextLineId)));
+          }
+          setDisplayTitle(cleanSongTitle(realSeg.title || demoTitle, realSeg.artist || demoArtist));
+          setEditedTikTokCaption(null);
+          setDisplayArtist(realSeg.artist || demoArtist);
+          setLyricOffset(0);
+          setSelectedLineIndex(0);
+          setRecording('');
+          setSegment(realSeg);
+          if (realSeg.duration > 0) setFullDuration(realSeg.duration);
+
+          const first = realSeg.savedPreview?.start ??
+            ((Number.isFinite(realSeg.start) && Number.isFinite(realSeg.end) && realSeg.end > realSeg.start + 4)
+              ? roundMark(realSeg.start) : demoStart);
+          const last = realSeg.savedPreview?.end ??
+            ((Number.isFinite(realSeg.end) && realSeg.end > first + 4)
+              ? roundMark(realSeg.end) : Math.min(realSeg.duration || demoEnd, demoEnd));
+          setStart(String(first));
+          setEnd(String(last));
+          setCaptionStatus('✓ Đã nạp bản thu thật A Thousand Years — Christina Perri!');
+          setStatus('✓ Đã sẵn sàng bản thu thật A Thousand Years — Christina Perri.');
+        } catch {
+          if (segmentRef.current?.isTourDemo) {
+            setCaptionStatus('🎵 Bài mẫu minh họa: A Thousand Years — bấm Phím cách (Space) nghe thử hoặc kéo 2 đầu thanh xanh để cắt đoạn');
+          }
+        } finally {
+          demoLoadingRef.current = false;
+        }
+      }
+    };
+
+    window.addEventListener('tiktok-tour-sync-stage-legacy-off', onTourStageSync);
+    return () => window.removeEventListener('tiktok-tour-sync-stage-legacy-off', onTourStageSync);
+  }, [segment, recording, clip]);
   return <main className="app">
     <search className="search-row unified-header glass">
-      <button type="button" className="brand-badge brand-btn" onClick={() => { setSearchResults(null); setQuery(''); navigate(0); }}>♫ Tiktok Music</button>
+      <button type="button" className="brand-badge brand-btn" onClick={() => { abortActiveWork(); clearClip(); setSearchResults(null); setSearchNotice(''); setQuery(''); navigate(0); }}>♫ Tiktok Music</button>
       <form className="search compact-search" onSubmit={event => {
         event.preventDefault();
         if (!composingQuery) search(query);
@@ -1892,7 +2182,7 @@ function App() {
         }
       }}>
         <label htmlFor="query" className="sr">Tên bài hát, nghệ sĩ hoặc link SoundCloud, Spotify, YouTube</label>
-        <input id="query" name="query" type="search" placeholder="Tìm bài hát, nghệ sĩ hoặc dán link" required maxLength={2048}
+        <input id="query" name="query" type="search" placeholder="Tìm bài hát, ca sĩ hoặc dán đường dẫn..." required maxLength={2048}
           role="combobox" aria-autocomplete="list" aria-expanded={showSuggestions}
           aria-controls={showSuggestions ? 'music-suggestions' : undefined}
           aria-activedescendant={showSuggestions && typedSuggestions[activeSuggestion] ? 'music-suggestion-' + activeSuggestion : undefined}
@@ -1923,18 +2213,21 @@ function App() {
       <nav className="inline-steps" aria-label="Các bước tạo video">
         {steps.map((label, index) => {
           const canJump = index === 0 || (index === 1 && Boolean(segment)) || (index === 2 && Boolean(result));
+          const pillDisabled = index === 0 ? (busy && step === 2) : ((busy && !captionTask) || !canJump);
           return <button key={label} type="button" className="step-pill"
             aria-current={!libraryView && index === step ? 'step' : undefined}
-            disabled={busy || !canJump}
-            onClick={() => { if (index === 0) clearClip(); navigate(index); }}>
+            disabled={pillDisabled}
+            onClick={() => { if (index === 0) { abortActiveWork(); clearClip(); } else if (captionTask && index !== step) { abortActiveWork(); } navigate(index); }}>
             {index + 1} · {label}
           </button>;
         })}
       </nav>
       <div className="header-right-actions">
-        <button className={'action nav-lib-btn' + (libraryView ? ' is-active' : '')} type="button" disabled={busy}
-          onClick={() => { setLibraryView(v => !v); setStatus(''); refreshSyncState(); }}>▤ Video đã xuất</button>
+        <button className={'action nav-lib-btn' + (libraryView ? ' is-active' : '')} type="button" disabled={busy && !captionTask}
+          onClick={() => { if (captionTask) abortActiveWork(); setLibraryView(v => !v); setStatus(''); refreshSyncState(); }}>▤ Video đã xuất</button>
         <button className="action" type="button" disabled={busy} onClick={() => openLocalAudio()}>Mở tệp nhạc</button>
+        <HeaderUpdateButton busy={busy} />
+        <HelpGuide busy={busy} />
         <Settings busy={busy} onModelChange={nextModel => {
           if (step === 1 && segment && !originalVietnamese) {
             automaticRange.current = null;
@@ -1965,6 +2258,7 @@ function App() {
     <section className="workspace glass">
       <h1 className="sr" tabIndex={-1} ref={heading}>{libraryView ? 'Video đã xuất' : step === 0 ? searched ? 'Kết quả tìm kiếm' : 'Khám phá bài hát' : steps[step]}</h1>
       {!libraryView && step === 0 && <>
+        <WelcomeTipBanner />
         {!searched && <div className="chart-filters unified-filter-bar">
           <div className="chart-tabs" role="group" aria-label="Nền tảng">
             <button type="button" className={chartPlatform === 'all' ? 'active' : ''} aria-pressed={chartPlatform === 'all'} onClick={() => setChartPlatform('all')}>Tất cả</button>
@@ -1972,14 +2266,14 @@ function App() {
               aria-pressed={chartPlatform === source} onClick={() => setChartPlatform(source)}>{platformLabels[source]}</button>)}
           </div>
           <div className="filter-bar-right">
-            {itunesMarkets.length > 1 && <label className="market-select">Thị trường:
+            {itunesMarkets.length > 1 && <label className="market-select">Khu vực nhạc:
               <select value={chartMarket} onChange={e => setChartMarket(e.target.value)}>
-                {itunesMarkets.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                {itunesMarkets.map(opt => <option key={opt} value={opt}>{_TT_MARKET_NAMES[opt] || opt}</option>)}
               </select>
             </label>}
             <label className="switch-label">
               <input type="checkbox" checked={hideDoneDiscovery} onChange={e => setHideDoneDiscovery(e.target.checked)} />
-              <span>Ẩn bài đã làm</span>
+              <span>Ẩn bài đã dựng</span>
             </label>
           </div>
         </div>}
@@ -2007,15 +2301,15 @@ function App() {
             return <button className="chart-row" type="button" key={song.source + ':' + (song.source === 'spotify' ? song.sourceUrl : song.url || song.sourceUrl || index)} disabled={busy} onClick={() => select(song)}>
               <Cover track={song}/><span><strong>{song.source === 'youtube' ? song.videoTitle || song.title : song.title}</strong><small>{song.artist}{song.duration > 0 && ' · ' + formatTime(song.duration)}</small><em>{platformLabels[song.source]}</em></span>
               <div className="row-right-meta">
-                {done && <span className="done-badge">✓ Đã làm</span>}
-                <i>{song.source === 'spotify' ? 'Tìm bản thu' : 'Chọn'}</i>
+                {done && <span className="done-badge">✓ Đã dựng</span>}
+                <i>{song.source === 'spotify' ? 'Chọn bài' : 'Chọn'}</i>
               </div>
             </button>;
           })}
         </div>}
         {searched && !filteredSearchTracks.length && <div className="empty-search">
           <strong>{tracks.length > 0 ? `Tìm thấy ${tracks.length} bài nhưng đang ẩn bởi bộ lọc` : (searchNotice ? 'Chưa có kết quả để chọn' : 'Chưa tìm thấy bài phù hợp')}</strong>
-          <p>{tracks.length > 0 ? 'Bấm nút bên dưới để hiện toàn bộ kết quả vừa tìm được.' : 'Thử tìm tên bài kèm nghệ sĩ hoặc dán link YouTube / Spotify / SoundCloud.'}</p>
+          <p>{tracks.length > 0 ? 'Bấm nút bên dưới để hiện toàn bộ kết quả vừa tìm được.' : 'Thử tìm tên bài kèm nghệ sĩ hoặc dán đường dẫn YouTube / Spotify / SoundCloud.'}</p>
           {tracks.length > 0 && <div className="controls"><button type="button" className="action mini primary" onClick={() => { setSearchSourceFilter('all'); setHideLongRemix(false); setShowDoneSearch(true); }}>Hiện tất cả {tracks.length} kết quả</button></div>}
         </div>}
         {!searched && <div className="discovery-layout">
@@ -2044,9 +2338,9 @@ function App() {
             {!library.length && <span className="secondary">Chưa có video nào.</span>}
           </div>
           <div className="home-queue-summary">
-            <span className="sync-badge">{driveSynced ? '☁ Đồng bộ Drive' : 'Lưu cục bộ'}</span>
+            <span className="sync-badge">{driveSynced ? '☁ Sao lưu Google Drive' : 'Lưu cục bộ'}</span>
             {queue.length > 0 && <>
-              <span className="queue-count-pill">Hàng đợi ({queue.length} bài)</span>
+              <span className="queue-count-pill">Danh sách chờ ({queue.length} bài)</span>
               <button className="action mini primary" type="button" disabled={busy} onClick={runQueue}>Xuất tất cả</button>
             </>}
           </div>
@@ -2061,7 +2355,7 @@ function App() {
               onClick={() => setLibFilter(id)}>{label}</button>)}
           </div>
           <div className="lib-toolbar-right">
-            <span className="sync-badge">{driveSynced ? '☁ Đồng bộ Drive' : 'Lưu cục bộ'}</span>
+            <span className="sync-badge">{driveSynced ? '☁ Sao lưu Google Drive' : 'Lưu cục bộ'}</span>
             <button className="action mini" type="button" disabled={busy} onClick={() => act('', api.openOutputFolder)}>Mở thư mục video</button>
           </div>
         </div>
@@ -2081,7 +2375,7 @@ function App() {
             <div className="output-actions">
               <button className="action mini" type="button" disabled={busy} onClick={() => playVideo(file)}>Xem thử</button>
               {file.hasDraft && <button className="action mini" type="button" disabled={busy} onClick={() => openDraft(file)}>Sửa lại</button>}
-              <button className="action mini" type="button" disabled={busy} onClick={() => copyCaptionForFile(file)}>Chép mô tả</button>
+              <button className="action mini" type="button" disabled={busy} onClick={() => copyCaptionForFile(file)}>Chép lời đăng</button>
               {file.hasNotes && <button className="action mini" type="button" disabled={busy} onClick={() => act('', () => api.openNotes(file.name))}>Mở mốc (.txt)</button>}
               <button className="action mini" type="button" disabled={busy} onClick={() => exportCoverForFile(file)}>Ảnh bìa</button>
               <button className="action mini" type="button" disabled={busy} onClick={() => act('', () => api.openVideo(file.name))}>Mở ngoài</button>
@@ -2119,7 +2413,7 @@ function App() {
             setPosition(Math.max(0, Math.min(clipDuration, (audio.currentTime - cutStart) / playbackSpeed)));
           }}
           onError={() => setCutError(true)} />}
-        <RecordingTimeline key={timelineVersion} start={start} end={end} duration={fullDuration}
+        <RecordingTimeline key={timelineVersion} demoUrl={segment?.isTourDemo ? (clip?.url || '') : ''} start={start} end={end} duration={fullDuration}
           onDuration={setFullDuration} onRecording={setClip} onCommit={commitManualRange} onDragging={setDraggingRange}
           disabled={rangeBusy} unavailable={recordingMissing} player={fullPlayer}
           onClock={readFullClock} speed={playbackSpeed}
@@ -2131,17 +2425,17 @@ function App() {
           onVolume={setPreviewVolume}
           clipControls={<div className="clip-bar-controls">
             <button type="button" className={'action mini clip-play-btn' + (cutPlaying ? ' primary' : '')} disabled={!cutReady || !cutLoaded} onClick={toggleCut}>
-              {cutPlaying ? '⏸ Tạm dừng' : '▶ Nghe đoạn'}
+              {cutPlaying ? '⏸ Tạm dừng' : '▶ Nghe đoạn cắt'}
             </button>
             <span className="clip-clock">{formatFixedMark(position)} / {formatFixedMark(clipDuration)}</span>
             <button type="button" className={'action mini loop-btn' + (loopCut ? ' is-on' : '')} onClick={() => setLoopCut(v => !v)} title="Tự phát lặp lại đoạn đang chọn">
-              ⟳ Lặp đoạn
+              ⟳ Phát lặp lại
             </button>
             {cutError && clip && <button type="button" className="action mini danger" onClick={() => { player.current?.load(); setCutError(false); }}>Thử lại</button>}
           </div>}>
-          <button className="action mini" disabled={busy || draggingRange} onClick={chooseRecording}>Chọn bản thu…</button>
+          <button className="action mini" disabled={busy || draggingRange} onClick={chooseRecording}>Đổi nguồn nhạc…</button>
           {segment.suggested && <button className="action mini" disabled={busy || draggingRange} onClick={useSuggestedRange}>
-            AI chọn · {formatTime(segment.start)}→{formatTime(segment.end)}
+            Đoạn hay gợi ý · {formatTime(segment.start)}→{formatTime(segment.end)}
           </button>}
           {captionError && <button className="action mini warn-btn" disabled={busy || recordingMissing || draggingRange}
             onClick={() => loadCaptions('auto', captionsMatch && captions.needsTranslation)}>
@@ -2194,7 +2488,7 @@ function App() {
           <div className="theme-picker" aria-label="Mẫu nền Tiktok Music">
             <label className="theme-choice">Mẫu nền
               <select value={theme} disabled={busy} onChange={event => setTheme(event.target.value)}>
-                {themes.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                {themes.map(([id, label]) => <option key={id} value={id}>{_TT_MARKET_NAMES[label] || label}</option>)}
               </select>
             </label>
             <button className="action mini" type="button" disabled={busy} onClick={() => act('', async () => {
@@ -2218,8 +2512,8 @@ function App() {
           </div>
           <details className="style-accordion">
             <summary className="style-accordion-summary">
-              <span>Giao diện chữ: {(subtitleModes.find(([id]) => id === subtitleMode)?.[1] || 'Song ngữ')} · {fontSize}px · {(fontFamilies.find(([id]) => id === fontFamily)?.[1] || 'Segoe UI')} · {(subtitlePositions.find(([id]) => id === subtitlePosition)?.[1] || 'Dưới')}</span>
-              <button className="action mini" type="button" disabled={busy} onClick={e => { e.preventDefault(); e.stopPropagation(); saveChannelDefaults(); }}>Lưu mặc định kênh</button>
+              <span>Kiểu chữ & Bố cục: {originalVietnamese ? 'Chỉ tiếng Việt' : (subtitleModes.find(([id]) => id === subtitleMode)?.[1] || 'Song ngữ')} · {fontSize}px · {(fontFamilies.find(([id]) => id === fontFamily)?.[1] || 'Segoe UI')} · {(subtitlePositions.find(([id]) => id === subtitlePosition)?.[1] || 'Dưới')}</span>
+              <button className="action mini" type="button" disabled={busy} onClick={e => { e.preventDefault(); e.stopPropagation(); saveChannelDefaults(); }}>Lưu làm mẫu cố định</button>
             </summary>
             <div className="style-options">
               <div className="subtitle-options-row">
@@ -2237,7 +2531,7 @@ function App() {
               </label>
               <label>Phông chữ
                 <select value={fontFamily} disabled={busy} onChange={event => setFontFamily(event.target.value)}>
-                  {fontFamilies.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                  {fontFamilies.map(([id, label]) => <option key={id} value={id}>{_TT_MARKET_NAMES[label] || label}</option>)}
                 </select>
               </label>
               </div>
@@ -2269,16 +2563,16 @@ function App() {
                 className={'action mini gpu-sync-btn' + (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? ' is-synced' : '') + (gpuSyncState.status === 'syncing' ? ' is-syncing' : '')}
                 type="button"
                 disabled={gpuSyncState.status === 'syncing' || recordingMissing}
-                title={gpuSyncState.detail || 'Tự động khớp mốc phụ đề theo giọng hát trên GPU RTX 4060 (bấm nếu muốn khớp lại sau khi chỉnh tay)'}
+                title={gpuSyncState.detail || 'Tự động khớp mốc phụ đề theo giọng hát bằng AI theo giọng hát thật (bấm nếu muốn khớp lại sau khi chỉnh tay)'}
                 onClick={() => runGpuSync(true)}>
-                {gpuSyncState.status === 'syncing' ? '⚡ Tự khớp GPU…' :
-                  (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? '✓ Đã khớp GPU' : '⚡ Tự khớp GPU')}
+                {gpuSyncState.status === 'syncing' ? '⚡ Tự khớp giọng hát…' :
+                  (gpuSyncState.status === 'synced' && gpuSyncState.key === `${Number(start)}-${Number(end)}` ? '✓ Đã khớp giọng hát' : '⚡ Tự khớp giọng hát')}
               </button>
               {longLineCount > 0 && <button className="action mini warn-btn" type="button" disabled={busy}
                 title="Căn ngắt 2 dòng tự nhiên không đứt ý (đoạn quá dài >88 ký tự mới tách mốc)" onClick={splitAllLongLines}>Căn câu dài ({longLineCount})</button>}
               <button className="action mini" type="button" disabled={busy || !lineUndo.length}
                 title="Hoàn tác (Ctrl+Z)" onClick={undoLineEdit}>Hoàn tác</button>
-              <button className="action mini" type="button" disabled={busy} onClick={addLineAtCurrent}>+ Thêm dòng</button>
+              <button className="action mini" type="button" disabled={busy} onClick={addLineAtCurrent}>+ Thêm câu</button>
             </div>
             <details className="lyrics-tools"><summary>Công cụ phụ đề</summary>
               <div className="lyrics-sync" aria-label="Đồng bộ toàn bộ lời">
@@ -2317,14 +2611,14 @@ function App() {
                 <span className="lyric-time">{formatTime(Math.max(shiftTime(line.time), Number(start)))}</span>
                 <div className="line-tools">
                   <button className="action mini" type="button" disabled={busy} title="Sớm hơn 0,2 giây" aria-label="Sớm hơn 0,2 giây" onClick={() => shiftSingleLine(line.id, line.time - 0.2)}>−0,2s</button>
-                  <button className="action mini" type="button" disabled={busy} title="Muộn hơn 0,2 giây" aria-label="Muộn hơn 0,2 giây" onClick={() => shiftSingleLine(line.id, line.time + 0.2)}>+0,2s</button>
+                  <button className="action mini" type="button" disabled={busy} title="Muộn hơn 0,2 giây" aria-label="Muộn hơn 0,2 giây" onClick={() => shiftSingleLine(line.id, line.time + 0.2)}>+0.1s</button>
                   <button className="action mini" type="button" disabled={busy || !clip} title="Đặt thời điểm bắt đầu dòng theo vị trí đang phát" aria-label="Gán mốc đang phát"
-                    onClick={() => shiftSingleLine(line.id, currentMark() - lyricOffset)}>Gán mốc</button>
+                    onClick={() => shiftSingleLine(line.id, currentMark() - lyricOffset)}>Chốt mốc</button>
                   <button className={'action mini' + (origLong || transLong ? ' warn-btn' : '')} type="button" disabled={busy}
-                    title="Tách thành 2 câu theo ranh giới mệnh đề" aria-label="Tách câu" onClick={() => splitLine(line)}>Tách</button>
+                    title="Tách thành 2 câu theo ranh giới mệnh đề" aria-label="Tách câu" onClick={() => splitLine(line)}>Tách câu</button>
                   {index + 1 < excerpt.length && <button className="action mini" type="button" disabled={busy}
                     title="Gộp liền với dòng kế tiếp (dùng khi phụ đề gốc bị cắt lửng câu)" aria-label="Gộp với dòng dưới"
-                    onClick={() => mergeWithNextLine(line)}>Gộp ↓</button>}
+                    onClick={() => mergeWithNextLine(line)}>Gộp xuống ↓</button>}
                   <button className="action mini danger" type="button" disabled={busy} title="Xóa dòng phụ đề" aria-label="Xóa dòng phụ đề"
                     onClick={() => removeLine(line.id)}>Xóa</button>
                 </div>
@@ -2351,9 +2645,9 @@ function App() {
           {!excerpt.length && <p className="secondary">Đoạn này chưa có lời kèm mốc.</p>}
           </div>
           <details>
-            <summary>Nguồn phụ đề khác</summary>
+            <summary>Tìm hoặc dán lời khác</summary>
             <div className="controls">
-            <button className="action primary" type="button" disabled={busy} onClick={() => loadCaptions('whisper')}>⚡ Chép lời &amp; khớp mốc · RTX GPU</button>
+            <button className="action primary" type="button" disabled={busy} onClick={() => loadCaptions('whisper')}>⚡ Chép lời &amp; khớp mốc · AI Khớp mốc</button>
             {segment.youtubeId && !recording && <button className="action" disabled={busy}
               onClick={() => loadCaptions('youtube')}>Lấy phụ đề YouTube</button>}
             <button className="action" disabled={busy} onClick={() => loadCaptions('audio')}>Chép lời từ nhạc · Gemini</button>
@@ -2364,14 +2658,14 @@ function App() {
           </details>
         </section>
         <section className="export-panel"><h2>Dựng video</h2>
-          <label className="tiktok-caption-editor">Mô tả TikTok
+          <label className="tiktok-caption-editor">Lời đăng & Thẻ xu hướng (#)
             <textarea rows={4} value={tiktokCaption} disabled={busy} onChange={e => setEditedTikTokCaption(e.target.value)} />
           </label>
           <div className="caption-copy-row">
-            <button className="action mini" type="button" onClick={() => copyTikTokCaption(tiktokCaption)}>Chép mô tả</button>
-            <button className="action mini" type="button" onClick={copyClipTimestamps}>Chép mốc giây (.txt)</button>
+            <button className="action mini" type="button" onClick={() => copyTikTokCaption(tiktokCaption)}>Chép lời đăng</button>
+            <button className="action mini" type="button" onClick={copyClipTimestamps}>Chép mốc giây ghép nhạc</button>
           </div>
-          <details className="export-accordion"><summary>Chỉnh điểm đầu và cuối (giây)</summary>
+          <details className="export-accordion"><summary>Chỉnh giây bắt đầu / kết thúc</summary>
           <div className="timing">
             <div className="timing-field">
               <label>Bắt đầu (giây)<input type="number" min="0" max={fullDuration || undefined} step="0.001" value={start} disabled={rangeBusy}
@@ -2404,16 +2698,16 @@ function App() {
             </>}
           </p>
           <details className="export-accordion">
-            <summary>Tùy chọn xuất: {exportMode === 'both' ? '2 bản' : exportMode === 'audio_only' ? 'Có nhạc' : 'Không tiếng'} · {playbackSpeed}x · {fadeAudio ? 'Fade' : 'Không fade'} · {saveSrt ? 'Kèm .srt' : 'Không .srt'}</summary>
+            <summary>Tùy chọn xuất: {exportMode === 'both' ? '2 bản' : exportMode === 'audio_only' ? 'Có nhạc' : 'Không tiếng'} · {playbackSpeed}x · {fadeAudio ? 'Êm đầu/cuối' : 'Không làm êm'} · {saveSrt ? 'Kèm phụ đề rời' : 'Không phụ đề rời'}</summary>
             <div className="export-opts">
               <label>Video xuất ra
                 <select value={exportMode} disabled={busy} onChange={e => setExportMode(e.target.value)}>
-                  {exportModes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  {exportModes.map(([value, label]) => <option key={value} value={value}>{_TT_MARKET_NAMES[label] || label}</option>)}
                 </select>
               </label>
               <label>Tốc độ phát
                 <select value={playbackSpeed} disabled={busy} onChange={e => setPlaybackSpeed(Number(e.target.value))}>
-                  {speedOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  {speedOptions.map(([value, label]) => <option key={value} value={value}>{_TT_MARKET_NAMES[label] || label}</option>)}
                 </select>
               </label>
               <label className="check"><input type="checkbox" checked={fadeAudio} disabled={busy}
@@ -2424,7 +2718,7 @@ function App() {
           </details>
           {queue.length > 0 && <div className="queue-box">
             <div className="queue-head">
-              <strong>Hàng đợi ({queue.length}) · {driveSynced ? '☁ Drive' : 'Cục bộ'}</strong>
+              <strong>Danh sách chờ ({queue.length}) · {driveSynced ? '☁ Drive' : 'Cục bộ'}</strong>
               <button className="action mini primary" type="button" disabled={busy} onClick={runQueue}>Xuất tất cả</button>
             </div>
             {queue.map(item => <div key={item.id} className="queue-item">
@@ -2435,11 +2729,11 @@ function App() {
           </div>}
           <div className="export-sticky-footer">
             <div className="controls">
-              <SettingTip text="Lưu đoạn và thiết lập vào hàng đợi đồng bộ Drive.">{id =>
-                <button className="action" aria-describedby={id} disabled={exportBlocked} onClick={enqueueExport}>Đưa vào hàng đợi</button>}
+              <SettingTip text="Lưu đoạn và thiết lập vào danh sách chờ đồng bộ Drive.">{id =>
+                <button className="action" aria-describedby={id} disabled={exportBlocked} onClick={enqueueExport}>Thêm vào danh sách chờ</button>}
               </SettingTip>
               <button className="action primary" disabled={Boolean(exportBlockedReason)} onClick={exportVideo}
-                aria-describedby={exportBlockedReason ? 'export-blocked-reason' : undefined}>{audioOnly ? 'Xuất ngay (không sub)' : 'Xuất ngay'}</button>
+                aria-describedby={exportBlockedReason ? 'export-blocked-reason' : undefined}>{audioOnly ? 'Xuất ngay (không sub)' : 'Xuất video ngay'}</button>
             </div>
             {exportBlockedReason && <p id="export-blocked-reason" className="secondary" role="status">{exportBlockedReason}</p>}
           </div>
@@ -2456,7 +2750,7 @@ function App() {
             backgroundImage: result.backgroundImage ?? backgroundImage,
             outputName: (result.title || 'Tiktok Music') + ' - Bia.png'
           })}>Lưu ảnh bìa (.png)</button>}
-          {result && <button className="action" type="button" onClick={() => copyTikTokCaption(result.tiktokCaption ?? makeTikTokCaption(result.title, result.artist))}>Chép mô tả TikTok</button>}
+          {result && <button className="action" type="button" onClick={() => copyTikTokCaption(result.tiktokCaption ?? makeTikTokCaption(result.title, result.artist))}>Chép lời đăng TikTok</button>}
           <button className="action" onClick={() => navigate(1)}>Về chỉnh sửa video</button>
         </div>}
       </section>}
@@ -2466,8 +2760,9 @@ function App() {
           <span>{status}</span>
         </p>
         {busy && <button className="action" type="button" onClick={() => {
-          api.cancelTask().catch(() => {});
-          setStatus('Đang hủy tác vụ…');
+          abortActiveWork();
+          setCaptionStatus('');
+          setStatus('');
         }}>Hủy</button>}
       </div>
     </section>

@@ -38,7 +38,7 @@ async function discoverItunes() {
         if (!tracks.has(key)) {
           tracks.set(key, {
             title, artist, catalogId, cover: entry['im:image']?.at(-1)?.label,
-            chart: { source: chart.name + ' Top Songs', market: chart.market, period: chart.period,
+            chart: { source: chart.name + ' Bài hát thịnh hành', market: chart.market, period: chart.period,
               rank: tracks.size + 1, updatedAt: new Date().toISOString(), sourceUrl: chart.sourceUrl }
           });
         }
@@ -97,9 +97,69 @@ async function discoverBillboard() {
     const [, rawTitle, rawArtist] = fields;
     const title = decode(rawTitle), artist = decode(rawArtist);
     if (!title || !artist) return [];
-    return [{ title, artist, chart: { source: 'Billboard Hot 100', market: 'US',
+    return [{ title, artist, chart: { source: '100 bài thịnh hành Billboard', market: 'US',
       period: 'Tuần ' + period, rank: index + 1, updatedAt: new Date().toISOString(), sourceUrl } }];
   });
 }
 
 module.exports = { fetchDiscovery, soundCloudRecording, discoverItunes, discoverSpotify, discoverSoundCloud, discoverBillboard };
+
+
+// === PURE_VIET_DISCOVERY_NORMALIZER_V38 ===
+(() => {
+  const MONTHS = {
+    january: '01', february: '02', march: '03', april: '04', may: '05', june: '06',
+    july: '07', august: '08', september: '09', october: '10', november: '11', december: '12',
+    jan: '01', feb: '02', mar: '03', apr: '04', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12'
+  };
+  function viText(s) {
+    if (typeof s !== 'string' || !s) return s;
+    let out = s
+      .replace(/Spotify\s+Top\s+50/gi, '50 bài thịnh hành Spotify')
+      .replace(/Billboard\s+Hot\s+100/gi, '100 bài thịnh hành Billboard')
+      .replace(/iTunes\s+Top\s+Songs|Top\s+Songs/gi, 'Bảng xếp hạng iTunes')
+      .replace(/Vietnam\s*·\s*VN/gi, 'Việt Nam')
+      .replace(/\bVietnam\b/gi, 'Việt Nam')
+      .replace(/United\s+States/gi, 'Âu Mỹ')
+      .replace(/South\s+Korea/gi, 'Hàn Quốc')
+      .replace(/·\s*US\s*·/g, '· Âu Mỹ ·')
+      .replace(/·\s*VN\s*·/g, '· Việt Nam ·')
+      .replace(/·\s*KR\s*·/g, '· Hàn Quốc ·')
+      .replace(/·\s*JP\s*·/g, '· Nhật Bản ·')
+      .replace(/·\s*GB\s*·/g, '· Anh Quốc ·')
+      .replace(/\bWeek\s+of\s+/gi, 'Tuần ')
+      .replace(/\bUpdated\s+daily\b/gi, 'Cập nhật hằng ngày');
+    out = out.replace(/\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}),?\s+(\d{4})\b/gi,
+      (_m, mon, day, yr) => `${String(day).padStart(2, '0')}/${MONTHS[mon.toLowerCase()] || '01'}/${yr}`
+    );
+    return out;
+  }
+  function scrubChartPayload(val, depth = 0) {
+    if (!val || depth > 5) return val;
+    if (Array.isArray(val)) return val.map(x => scrubChartPayload(x, depth + 1));
+    if (typeof val === 'object') {
+      for (const k of Object.keys(val)) {
+        if (/^(?:subtitle|subTitle|description|desc|updated|updatedAt|week|date|header|label|note|sourceLabel)$/i.test(k) && typeof val[k] === 'string') {
+          val[k] = viText(val[k]);
+        } else if (k !== 'tracks' && k !== 'items' && k !== 'songs' && typeof val[k] === 'object') {
+          scrubChartPayload(val[k], depth + 1);
+        }
+      }
+    }
+    return val;
+  }
+  if (module.exports && typeof module.exports === 'object') {
+    for (const fnName of Object.keys(module.exports)) {
+      const orig = module.exports[fnName];
+      if (typeof orig === 'function' && !orig.__viWrappedV38) {
+        const wrapped = function (...args) {
+          const res = orig.apply(this, args);
+          if (res && typeof res.then === 'function') return res.then(r => scrubChartPayload(r));
+          return scrubChartPayload(res);
+        };
+        wrapped.__viWrappedV38 = true;
+        module.exports[fnName] = wrapped;
+      }
+    }
+  }
+})();

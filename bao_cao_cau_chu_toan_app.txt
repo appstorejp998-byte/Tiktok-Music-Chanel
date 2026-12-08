@@ -1,0 +1,45 @@
+======================================================================
+BAO CAO RA SOAT THUAT NGU THUAN VIET TOAN UNG DUNG - 2026-12-08 12:40:11
+======================================================================
+
+1. THONG KE SO CUM TU DA VIET HOA THEO TEP:
+   - Tiktok Music App/features/onboarding/HelpGuideView.jsx: 8 mục
+   - Tiktok Music App/features/onboarding/tourStages.js: 11 mục
+   - Tiktok Music App/features/onboarding/tourTargets.js: 2 mục
+   - Tiktok Music App/features/onboarding/useTourDemoSong.js: 1 mục
+   - Tiktok Music App/lib/discovery.cjs: 2 mục
+   - Tiktok Music App/lib/gpu_daemon.cjs: 1 mục
+   - Tiktok Music App/lib/ota/ota_network.cjs: 4 mục
+   - Tiktok Music App/lib/ota/ota_storage.cjs: 1 mục
+   - Tiktok Music App/lib/ota_updater.cjs: 1 mục
+   - Tiktok Music App/lib/translator.cjs: 4 mục
+   - Tiktok Music App/main.cjs: 2 mục
+   - Tiktok Music App/renderer.jsx: 49 mục
+   - Tiktok Music App/ui/DiscoveryPanel.jsx: 2 mục
+   - Tiktok Music App/ui/RecordingTimeline.jsx: 5 mục
+   - Tiktok Music App/ui/SettingsDialog.jsx: 5 mục
+   - Tiktok Studio files/domains/discovery/tiktok_search_discovery.py: 1 mục
+   - Tiktok Studio files/domains/media/tiktok_ai_media_1.py: 1 mục
+   - Tiktok Studio files/domains/media/tiktok_search_media_1.py: 3 mục
+   - Tiktok Studio files/domains/media/tiktok_translate_media.py: 1 mục
+   - Tiktok Studio files/domains/subtitles/tiktok_ai_subtitles_1.py: 1 mục
+   - Tiktok Music App/lib/discovery.cjs (Bộ dịch ngày tháng & quốc gia động): 1 mục
+
+2. KIEM TRA CAC TU KY THUAT CON SOT TRONG CAU CHU GIAO DIEN:
+   [Can chu y] [Tiktok Music App/features/onboarding/HelpGuideView.jsx] 2. Cập nhật bản mới (OTA)
+   [Can chu y] [Tiktok Music App/features/onboarding/HelpGuideView.jsx] Tăng tốc phần cứng GPU CUDA
+   [Can chu y] [Tiktok Music App/features/onboarding/HelpGuideView.jsx] Đường dẫn Google Drive file tiktok-music-ota.json hoặc owner/repo GitHub…
+   [Can chu y] [Tiktok Music App/features/onboarding/tourStages.js] Phụ đề song ngữ & Tự khớp nhịp giọng hát GPU
+   [Can chu y] [Tiktok Music App/lib/gpu_daemon.cjs] GPU đang khởi động hoặc bận — giữ nguyên mốc phụ đề hiện tại.
+   [Can chu y] [Tiktok Music App/main.cjs] Cần Client ID và Client Secret Spotify hợp lệ.
+   [Can chu y] [Tiktok Music App/main.cjs] GPU phản hồi quá 18 giây — giữ nguyên mốc phụ đề hiện tại.
+   [Can chu y] [Tiktok Music App/main.cjs] GPU đang khởi tạo mô hình, giữ nguyên mốc phụ đề hiện tại.
+   [Can chu y] [Tiktok Music App/renderer.jsx] ✓ Giữ nguyên mốc phụ đề hiện tại (GPU phản hồi chậm).
+   [Can chu y] [Tiktok Music App/renderer.jsx] Chưa căn khớp được bằng GPU.
+   [Can chu y] [Tiktok Music App/renderer.jsx] ⚡ Đang tách giọng hát & khớp mốc từng từ bằng GPU (faster-whisper)…
+   [Can chu y] [Tiktok Studio files/domains/align/tiktok_align_align_1.py] GPU đang bận xử lý đoạn khác.
+   [Can chu y] [Tiktok Studio files/domains/render/tiktok_ai_render.py] Dữ liệu render không hợp lệ.
+   [Can chu y] [Tiktok Studio files/domains/render/tiktok_ai_render.py] Thiếu trường {key} trong dữ liệu render.
+   [Can chu y] [Tiktok Studio files/domains/subtitles/tiktok_ai_subtitles_2.py] Chưa tìm thấy lời khớp mốc trên LRCLIB cho bài hát này.
+   [Can chu y] [Tiktok Studio files/domains/subtitles/tiktok_ai_subtitles_2.py] GPU Whisper chưa phát hiện được lời hát rõ trong đoạn này.
+   [Can chu y] [Tiktok Studio files/tiktok_align.py] GPU đang bận khởi tạo mô hình, giữ nguyên mốc phụ đề hiện tại.

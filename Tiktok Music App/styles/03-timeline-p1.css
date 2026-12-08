@@ -1,0 +1,367 @@
+.track-wave {
+  position: relative;
+  overflow: hidden;
+}
+
+.track-wave::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 20%, rgba(255,255,255,.08) 45%, transparent 70%);
+  transform: translateX(-100%);
+  animation: glass-sheen 6s ease-in-out infinite;
+}
+
+.cut-wave {
+  position: relative;
+  height: 40px;
+  overflow: hidden;
+  margin-top: 5px;
+  border-radius: 9px;
+  background: #120e22;
+  box-shadow: inset 0 0 0 1px rgba(205, 190, 255, .18), 0 0 18px rgba(56, 189, 248, .08);
+}
+
+.cut-wave img { position: absolute; height: 100%; max-width: none; }
+
+.cut-wave input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: .35; accent-color: var(--cyan); cursor: pointer; }
+
+.cut-wave:focus-within { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+.detail > .timeline-panel { grid-column: 1 / -1; padding: 10px 14px; }
+
+.timeline-head, .timeline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+
+.timeline-head { margin-bottom: 6px; }
+
+.timeline-head h2 { margin: 0; }
+
+.timeline-marks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+
+.timeline-marks span { display: grid; gap: 2px; font: 600 14px var(--mono); }
+
+.timeline-marks small { color: var(--muted); font: 13px var(--body, system-ui); }
+
+.timeline-rail {
+  position: relative;
+  height: 48px;
+  margin-inline: 13px;
+  border-radius: 9px;
+  background: #120e22;
+  outline: 1px solid var(--border);
+}
+
+.timeline-wave, .timeline-wave img, .timeline-seek { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.timeline-wave { display: grid; place-items: center; pointer-events: none; border-radius: inherit; overflow: hidden; }
+
+.timeline-selection {
+  position: absolute;
+  inset-block: 0;
+  box-sizing: border-box;
+  background: linear-gradient(90deg, rgba(56, 189, 248, .25), rgba(167, 139, 250, .32));
+  border-block: 2px solid #91ddff;
+  box-shadow: 0 0 22px rgba(56, 189, 248, .22);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.timeline-selection:active { cursor: grabbing; }
+
+.timeline-cursor { position: absolute; z-index: 1; inset-block: 0; border-left: 2px solid #fff; pointer-events: none; }
+
+.timeline-rail .timeline-seek { opacity: 0; margin: 0; cursor: crosshair; }
+
+.timeline-rail:has(.timeline-seek:focus-visible) { outline: 2px solid #91ddff; outline-offset: 4px; }
+
+.timeline-handle {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  width: 24px;
+  height: 100%;
+  padding: 0;
+  border: 1px solid #a5e4ff;
+  border-radius: 6px;
+  color: #130c25;
+  background: #a5e4ff;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.timeline-handle.start { transform: translateX(-70%); }
+
+.timeline-handle.end { transform: translateX(-30%); }
+
+.timeline-handle::before { content: '▏'; font-size: 20px; }
+
+.timeline-handle:focus-visible { z-index: 2; outline: 3px solid #fff; outline-offset: 2px; }
+
+.timeline-handle:disabled { opacity: .75; }
+
+.timeline-scale {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 4px 13px 0;
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+
+.timeline-empty { display: grid; place-items: center; height: 100%; padding: 8px; text-align: center; }
+
+.timeline-actions { justify-content: flex-start; margin-top: 7px; gap: 6px; }
+
+.timeline-actions .action { min-height: 30px; padding: 4px 9px; }
+
+.detail .timeline-actions audio { width: min(100%, 290px); height: 30px; margin: 0; }
+
+.timeline-panel #timeline-help { margin: 5px 0 0; font-size: 12px; }
+
+/* Waveform & Audio */
+.track-wave {
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  margin-top: 12px;
+  padding: 10px 12px;
+}
+
+.track-wave canvas { display: block; width: 100%; height: 54px; }
+
+.track-wave canvas.seekable { cursor: pointer; }
+
+.wave-times {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+
+.detail audio { width: 100%; height: 36px; margin-top: 8px; }
+
+/* Timeline Visualizer & Controls */
+.timeline-rail { height: 58px; }
+
+.timeline-visualizer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  mix-blend-mode: screen;
+}
+
+.timeline-visualizer.is-active { opacity: 0.92; }
+
+.full-audio-mini {
+  width: 210px !important;
+  height: 28px !important;
+}
+
+.timeline-right-tools {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.timeline-scale { margin: 5px 4px 0; font-variant-numeric: tabular-nums; }
+
+.timeline-marks span { min-width: 66px; text-align: right; font-variant-numeric: tabular-nums; }
+
+.timeline-actions { margin-top: 9px; gap: 8px; align-items: center; }
+
+.timeline-sep { width: 1px; height: 20px; background: var(--border); margin-inline: 2px; }
+
+/* === WaveSurfer.js v7 + AudioMotionAnalyzer === */
+.wavesurfer-rail {
+  position: relative;
+  height: 68px;
+  margin-inline: 2px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(14, 11, 28, 0.96), rgba(20, 16, 40, 0.92));
+  outline: 1px solid var(--border);
+}
+
+.wavesurfer-host {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+}
+
+.wavesurfer-host ::part(region) {
+  border-block: 1.5px solid rgba(125, 211, 252, 0.85);
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.14);
+}
+
+.wavesurfer-host ::part(region-handle-left),
+.wavesurfer-host ::part(region-handle-right) {
+  width: 7px !important;
+  background: linear-gradient(180deg, #7dd3fc, #a78bfa) !important;
+  border: 0 !important;
+  border-radius: 3px;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
+}
+
+.timeline-visualizer-wrap {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.timeline-visualizer-wrap.is-active {
+  opacity: 0.95;
+}
+
+.timeline-visualizer-wrap canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/* === Symmetric TikTok Wave + Restored Cut Handles === */
+.timeline-rail {
+  position: relative;
+  height: 54px;
+  margin-inline: 8px;
+  overflow: visible;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(14, 11, 28, 0.96), rgba(20, 16, 40, 0.92));
+  outline: 1px solid var(--border);
+}
+
+.timeline-wave {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.timeline-wave img {
+  width: 100%;
+  height: 100%;
+  opacity: 0.72;
+  filter: saturate(0.95) brightness(1.02);
+}
+
+.timeline-selection {
+  position: absolute;
+  inset-block: 0;
+  z-index: 2;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.24), rgba(167, 139, 250, 0.30));
+  border-block: 2px solid #7dd3fc;
+  box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.16), 0 0 16px rgba(56, 189, 248, 0.24);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.timeline-selection:active { cursor: grabbing; }
+
+.timeline-cursor {
+  position: absolute;
+  inset-block: 0;
+  z-index: 3;
+  border-left: 2px solid #f8fafc;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.95);
+  pointer-events: none;
+}
+
+.timeline-handle {
+  position: absolute;
+  top: -2px;
+  height: calc(100% + 4px);
+  width: 14px;
+  z-index: 4;
+  padding: 0;
+  border-radius: 6px;
+  border: 1.5px solid #e0f2fe;
+  background: linear-gradient(180deg, #38bdf8, #a78bfa);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.timeline-handle.start,
+.timeline-handle.end {
+  transform: translateX(-50%);
+}
+
+.timeline-handle::before {
+  content: '';
+  display: block;
+  width: 2px;
+  height: 20px;
+  margin: 0 auto;
+  border-radius: 2px;
+  background: rgba(15, 12, 26, 0.82);
+}
+
+/* Dedicated Symmetric TikTok Audio Wave Strip */
+.sym-wave-strip {
+  margin: 7px 8px 0;
+  height: 44px;
+  border-radius: 10px;
+  background: radial-gradient(60% 100% at 50% 50%, rgba(167, 139, 250, 0.14), rgba(14, 11, 28, 0.82));
+  border: 1px solid rgba(196, 181, 253, 0.18);
+  overflow: hidden;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.sym-wave-strip.is-playing {
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.16), inset 0 0 14px rgba(167, 139, 250, 0.12);
+}
+
+.sym-wave-strip canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* === Unified Neon Ribbon Waveform (Shutterstock Style) === */
+.sym-wave-strip { display: none !important; }
+
+.timeline-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.timeline-rail.unified-neon-rail {
+  position: relative;
+  height: 76px;
+  margin-inline: 8px;
+  overflow: visible;
+  border-radius: 12px;
+  background: radial-gradient(70% 120% at 50% 50%, rgba(30, 22, 62, 0.96), rgba(8, 6, 20, 0.98));
+  outline: 1px solid rgba(167, 139, 250, 0.28);
+  box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.65);
+}

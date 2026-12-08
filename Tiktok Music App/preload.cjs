@@ -1,3 +1,43 @@
+// === NLE_PRO_DARK_PRELOAD_V48 ===
+(() => {
+  try {
+    const { contextBridge, ipcRenderer } = require('electron');
+    const origExpose = contextBridge.exposeInMainWorld.bind(contextBridge);
+    contextBridge.exposeInMainWorld = (apiKey, apiObj) => {
+      if (apiKey === 'tiktok' && apiObj && typeof apiObj === 'object') {
+        apiObj = Object.assign({}, apiObj, {
+          nleTelemetry: () => ipcRenderer.invoke('tiktok:nle-telemetry'),
+          nleResolveArtworks: items => ipcRenderer.invoke('tiktok:nle-resolve-artworks', items),
+          nleSavePrefs: patch => ipcRenderer.invoke('tiktok:nle-save-prefs', patch),
+          nlePickDir: () => ipcRenderer.invoke('tiktok:nle-pick-dir'),
+          nlePickBg: () => ipcRenderer.invoke('tiktok:nle-pick-bg'),
+          nleListExports: () => ipcRenderer.invoke('tiktok:nle-list-exports'),
+          nleOpenPath: (p, rev) => ipcRenderer.invoke('tiktok:nle-open-path', p, rev),
+        });
+      }
+      return origExpose(apiKey, apiObj);
+    };
+  } catch {}
+})();
+// === END_NLE_PRO_DARK_PRELOAD_V48 ===
+// === TREND_PREFETCH_PRELOAD_V40 ===
+(() => {
+  try {
+    const { contextBridge, ipcRenderer } = require('electron');
+    const origExpose = contextBridge.exposeInMainWorld.bind(contextBridge);
+    contextBridge.exposeInMainWorld = (apiKey, apiObj) => {
+      if (apiKey === 'tiktok' && apiObj && typeof apiObj === 'object') {
+        apiObj = Object.assign({}, apiObj, {
+          prefetchStart: opts => ipcRenderer.invoke('tiktok:prefetch-start', opts),
+          prefetchStop: () => ipcRenderer.invoke('tiktok:prefetch-stop'),
+          prefetchStatus: () => ipcRenderer.invoke('tiktok:prefetch-status'),
+        });
+      }
+      return origExpose(apiKey, apiObj);
+    };
+  } catch {}
+})();
+// === END_TREND_PREFETCH_PRELOAD_V40 ===
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('tiktok', {
   search: query => ipcRenderer.invoke('search', query),
@@ -33,6 +73,15 @@ contextBridge.exposeInMainWorld('tiktok', {
   library: () => ipcRenderer.invoke('library'),
   openVideo: name => ipcRenderer.invoke('open-video', name),
   openOutputFolder: () => ipcRenderer.invoke('open-output-folder'),
+  pickOutputFolder: () => ipcRenderer.invoke('pick-output-folder'),
+  systemCheck: () => ipcRenderer.invoke('system-check'),
+  openHelpLink: url => ipcRenderer.invoke('open-help-link', url),
+  getUpdateInfo: () => ipcRenderer.invoke('get-update-info'),
+  saveUpdateUrl: url => ipcRenderer.invoke('save-update-url', url),
+  checkForUpdates: url => ipcRenderer.invoke('check-for-updates', url),
+  applyOnlineUpdate: () => ipcRenderer.invoke('apply-online-update'),
+  applyFileUpdate: () => ipcRenderer.invoke('apply-file-update'),
+  resetHotpatch: () => ipcRenderer.invoke('reset-hotpatch'),
   openNotes: name => ipcRenderer.invoke('open-notes', name),
   deleteVideo: name => ipcRenderer.invoke('delete-video', name),
   videoUrl: name => ipcRenderer.invoke('video-url', name),

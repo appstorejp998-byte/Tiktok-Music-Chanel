@@ -24,7 +24,7 @@ export const platformLabels = {
   itunes: 'iTunes', youtube: 'YouTube', spotify: 'Spotify', soundcloud: 'SoundCloud', billboard: 'Billboard', tiktok: 'TikTok'
 };
 export const discoverySources = ['itunes', 'spotify', 'billboard'];
-export const discoveryPreviewCount = 5;
+export const discoveryPreviewCount = 25;
 
 export function cleanSongTitle(title, artist = '') {
   let text = String(title || '').trim();

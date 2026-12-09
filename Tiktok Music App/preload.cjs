@@ -1,4 +1,4 @@
-// === NLE_PRO_DARK_PRELOAD_V48 ===
+// === NLE_PRO_DARK_PRELOAD_V59 ===
 (() => {
   try {
     const { contextBridge, ipcRenderer } = require('electron');
@@ -8,6 +8,7 @@
         apiObj = Object.assign({}, apiObj, {
           nleTelemetry: () => ipcRenderer.invoke('tiktok:nle-telemetry'),
           nleResolveArtworks: items => ipcRenderer.invoke('tiktok:nle-resolve-artworks', items),
+          nleReadAudio: src => ipcRenderer.invoke('tiktok:nle-read-audio', src),
           nleSavePrefs: patch => ipcRenderer.invoke('tiktok:nle-save-prefs', patch),
           nlePickDir: () => ipcRenderer.invoke('tiktok:nle-pick-dir'),
           nlePickBg: () => ipcRenderer.invoke('tiktok:nle-pick-bg'),
@@ -19,7 +20,7 @@
     };
   } catch {}
 })();
-// === END_NLE_PRO_DARK_PRELOAD_V48 ===
+// === END_NLE_PRO_DARK_PRELOAD_V59 ===
 // === TREND_PREFETCH_PRELOAD_V40 ===
 (() => {
   try {

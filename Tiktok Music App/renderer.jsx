@@ -2207,7 +2207,7 @@ function App() {
           {recentQueries.length > 0 && <section><div className="suggestion-head"><strong>Tìm gần đây</strong><button type="button" onMouseDown={event => event.preventDefault()} onClick={clearRecentQueries}>Xóa</button></div>
             {recentQueries.map(item => <button className="suggestion-item" type="button" key={item} onMouseDown={event => event.preventDefault()} onClick={() => { setQuery(item); setSuggestions(null); setSearchFocused(false); search(item); }}>{item}</button>)}</section>}
           {discovery?.length > 0 && <section><div className="suggestion-head"><strong>Bài hát gợi ý</strong></div>
-            {discovery.slice(0, 5).map(item => <button className="suggestion-item" type="button" key={item.catalogId || item.title} onMouseDown={event => event.preventDefault()} onClick={() => { const term = `${item.title} - ${item.artist}`; setQuery(term); setSuggestions(null); setSearchFocused(false); search(term); }}>{item.title}<small>{item.artist}</small></button>)}</section>}
+            {discovery.slice(0, 25).map(item => <button className="suggestion-item" type="button" key={item.catalogId || item.title} onMouseDown={event => event.preventDefault()} onClick={() => { const term = `${item.title} - ${item.artist}`; setQuery(term); setSuggestions(null); setSearchFocused(false); search(term); }}>{item.title}<small>{item.artist}</small></button>)}</section>}
         </div>}
       </form>
       <nav className="inline-steps" aria-label="Các bước tạo video">

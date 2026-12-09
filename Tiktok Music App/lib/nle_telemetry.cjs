@@ -193,6 +193,23 @@ function installNleTelemetry() {
   installed = true;
   refreshGpuAsync();
 
+  ipcMain.handle('tiktok:nle-read-audio', async (_ev, srcUrlOrPath) => {
+    try {
+      if (!srcUrlOrPath || typeof srcUrlOrPath !== 'string') return null;
+      let filePath = srcUrlOrPath;
+      if (filePath.startsWith('file://')) {
+        const { fileURLToPath } = require('node:url');
+        filePath = fileURLToPath(filePath.split('?')[0]);
+      }
+      if (!fs.existsSync(filePath)) return null;
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size > 90 * 1024 * 1024) return null;
+      return await fs.promises.readFile(filePath);
+    } catch {
+      return null;
+    }
+  });
+
   ipcMain.handle('tiktok:nle-telemetry', async () => {
     refreshGpuAsync();
     const prefs = readNlePrefs();

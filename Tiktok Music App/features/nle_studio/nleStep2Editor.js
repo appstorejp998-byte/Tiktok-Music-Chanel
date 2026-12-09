@@ -46,6 +46,7 @@
     peaksDecoding: false,
     peaks: null, // Float32Array(720) computed ONLY from real AudioBuffer or real WaveSurfer pixels!
     subsModel: [],
+    subtitleEndSec: 0,
     hitBlocks: [],
   };
 
@@ -145,20 +146,32 @@
   }
   installRealAudioAndWebAudioHooks();
 
+  function getFullTrackAudio() {
+    const fullAud = document.querySelector('main .timeline-panel audio');
+    if (fullAud && (fullAud.src || fullAud.currentSrc)) return fullAud;
+    const all = [...document.querySelectorAll('audio')].filter(el => el.src || el.currentSrc);
+    return all[all.length - 1] || all[0] || null;
+  }
   function getActiveAudio() {
-    for (const el of document.querySelectorAll('audio, video')) {
-      if (el.src || el.currentSrc) {
-        window.__NLE_ACTIVE_AUDIO__ = el;
-        break;
-      }
+    const all = [...document.querySelectorAll('audio, video')].filter(el => el.src || el.currentSrc);
+    const playing = all.find(el => !el.paused && !el.ended);
+    if (playing) {
+      window.__NLE_ACTIVE_AUDIO__ = playing;
+      return playing;
     }
+    const fullAud = getFullTrackAudio();
+    if (fullAud) {
+      window.__NLE_ACTIVE_AUDIO__ = fullAud;
+      return fullAud;
+    }
+    if (all[0]) window.__NLE_ACTIVE_AUDIO__ = all[0];
     return window.__NLE_ACTIVE_AUDIO__ || null;
   }
 
   // Layer 2 Real Audio Decode: Electron IPC `nleReadAudio` (reads local `file://` directly via Node `fs`) + XHR `arraybuffer`
   async function decodeRealAudioFromElement(audio) {
     const src = audio && (audio.currentSrc || audio.src);
-    if (!src || src === tlState.peaksSrc || tlState.peaksDecoding) return;
+    if (!src || /^https?:/i.test(src) || src === tlState.peaksSrc || tlState.peaksDecoding) return;
     tlState.peaksSrc = src;
     tlState.peaksDecoding = true;
     tlState.peaks = null; // Clear old song peaks immediately when a new song loads!
@@ -192,7 +205,13 @@
         const Ctx = window.AudioContext || window.webkitAudioContext;
         if (Ctx) {
           const ctx = new Ctx();
-          const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+          let decoded;
+          try {
+            decoded = await ctx.decodeAudioData(arrayBuf);
+          } finally {
+            await ctx.close().catch(() => {});
+          }
+          if (src !== (audio.currentSrc || audio.src) || !audio.isConnected) return;
           const realPeaks = extractPeaksFromAudioBuffer(decoded, 720);
           if (realPeaks) {
             tlState.peaks = realPeaks;
@@ -200,7 +219,6 @@
               tlState.totalDur = decoded.duration;
             }
           }
-          try { await ctx.close(); } catch {}
         }
       }
     } catch {
@@ -360,21 +378,16 @@
   }
 
   function togglePlaybackNow(timelineSec) {
+    if (typeof window.__nleTogglePlayback === 'function') {
+      Promise.resolve(window.__nleTogglePlayback()).finally(() => {
+        setTimeout(() => syncPlayPauseButtonUi(timelineSec), 35);
+      });
+      return;
+    }
     const aud = getActiveAudio();
-    const tlBtns = timelineSec
-      ? [...timelineSec.querySelectorAll('button')].filter(x => !x.closest('.nle-timeline-toprow'))
-      : [];
-    const nativeToggleBtn = tlBtns.find(x =>
-      /nghe_doan|tam_dung|^dung$|^phat$/i.test(normAscii(x.textContent))
-    );
-    if (nativeToggleBtn) {
-      nativeToggleBtn.click();
-    } else if (aud) {
+    if (aud) {
       if (aud.paused) aud.play().catch(() => {});
       else aud.pause();
-    } else {
-      // Offline / No-audio preview toggle fallback so UI state responds immediately
-      tlState.isPlaying = !tlState.isPlaying;
     }
     setTimeout(() => syncPlayPauseButtonUi(timelineSec), 25);
   }
@@ -399,6 +412,9 @@
     if (seekInp) {
       const pct = Math.max(0, Math.min(100, (Number(seekInp.value) / 1000) * 100));
       const fillCol = tlState.isPlaying ? '#3b82f6' : '#94a3b8';
+      const fillKey = `${pct}:${fillCol}`;
+      if (seekInp.dataset.fillKey === fillKey) return;
+      seekInp.dataset.fillKey = fillKey;
       seekInp.style.background = `linear-gradient(to right, ${fillCol} 0%, ${fillCol} ${pct}%, #2e2f3a ${pct}%, #2e2f3a 100%)`;
     }
   }
@@ -412,307 +428,117 @@
     togglePlaybackNow(document.querySelector('main [data-nle-timeline-dock="1"]'));
   });
 
-  function upgradeStep2InspectorSelectsNow() {
-    for (const sel of document.querySelectorAll('#nle-spec-form select.nle-form-ctrl')) {
-      if (sel.dataset.nleCustomUpgraded === '1') continue;
-      sel.dataset.nleCustomUpgraded = '1';
-      sel.classList.add('nle-hidden');
-
-      const wrap = document.createElement('div');
-      wrap.className = 'nle-custom-select is-block';
-      const getSelectedLabel = () => sel.options[sel.selectedIndex]?.textContent || sel.value;
-
-      wrap.innerHTML = `
-        <button type="button" class="nle-select-trigger">
-          <span class="nle-sel-val">${escHtml(getSelectedLabel())}</span>
-          <span class="nle-sel-chevron">${SVG.chevron}</span>
-        </button>
-        <div class="nle-select-menu nle-hidden"></div>
-      `;
-      const trig = wrap.querySelector('.nle-select-trigger');
-      const menu = wrap.querySelector('.nle-select-menu');
-
-      const rebuildMenu = () => {
-        menu.innerHTML = [...sel.options].map(opt => {
-          const active = opt.value === sel.value;
-          return `
-            <button type="button" class="nle-select-opt ${active ? 'is-selected' : ''}" data-opt-val="${escHtml(opt.value)}">
-              <span class="nle-opt-left"><span>${escHtml(opt.textContent)}</span></span>
-              ${active ? `<span class="nle-opt-check">${SVG.check}</span>` : ''}
-            </button>
-          `;
-        }).join('');
-      };
-      rebuildMenu();
-
-      trig.addEventListener('click', ev => {
-        ev.stopPropagation();
-        const willOpen = !wrap.classList.contains('is-open');
-        for (const cs of document.querySelectorAll('.nle-custom-select.is-open')) {
-          if (cs !== wrap) {
-            cs.classList.remove('is-open');
-            cs.querySelector('.nle-select-menu')?.classList.add('nle-hidden');
-          }
-        }
-        if (willOpen) {
-          rebuildMenu();
-          const tRect = trig.getBoundingClientRect();
-          wrap.classList.toggle('is-drop-up', window.innerHeight - tRect.bottom < 185);
-          wrap.classList.add('is-open');
-          menu.classList.remove('nle-hidden');
-        } else {
-          wrap.classList.remove('is-open');
-          menu.classList.add('nle-hidden');
-        }
-      });
-
-      menu.addEventListener('click', ev => {
-        const optBtn = ev.target.closest('.nle-select-opt');
-        if (!optBtn) return;
-        ev.stopPropagation();
-        sel.value = optBtn.dataset.optVal;
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        wrap.querySelector('.nle-sel-val').textContent = getSelectedLabel();
-        wrap.classList.remove('is-open');
-        menu.classList.add('nle-hidden');
-      });
-
-      sel.parentElement?.insertBefore(wrap, sel);
-    }
-  }
-
-  // Topology-Independent 4-Card Resolver (`Subtitles + Export LCA`)
   function locateStep2Panes(main) {
-    const cachedPv = main.querySelector('[data-nle-pane="preview"]');
-    const cachedSubs = main.querySelector('[data-nle-pane="subtitles"]');
-    const cachedExp = main.querySelector('[data-nle-pane="inspector"]');
-    const cachedTl = main.querySelector('[data-nle-timeline-dock="1"]');
-    if (
-      cachedPv && cachedSubs && cachedExp && cachedTl &&
-      new Set([cachedPv, cachedSubs, cachedExp, cachedTl]).size === 4
-    ) {
-      return { timelineSec: cachedTl, previewSec: cachedPv, subsSec: cachedSubs, exportSec: cachedExp };
-    }
-
-    const allBtns = [...main.querySelectorAll('button')].filter(
-      b => !b.closest('.nle-pane-hdr, #nle-sub-toolbar, .nle-cell-ctrls, #nle-spec-form, .nle-export-cta-box, .nle-timeline-toprow, .nle-preview-transport')
-    );
-    const allLeaves = [...main.querySelectorAll('h1, h2, h3, h4, strong, b, span, div')].filter(
-      el => el.children.length === 0 && !el.closest('button, .nle-pane-hdr, .nle-timeline-toprow')
-    );
-
-    const exportAnchor =
-      allBtns.find(b => /xuat_video_ngay|^xuat_ngay$|danh_sach_cho|hang_doi/.test(normAscii(b.textContent))) ||
-      allLeaves.find(el => /^(?:dung_video|xuat_video|cau_hinh_xuat_video)$/.test(normAscii(el.textContent)));
-
-    const waveAnchor =
-      allBtns.find(b => /nghe_doan|nghe_ca_bai|toan_bai|lap_doan|lap_lai|nguon_nhac/.test(normAscii(b.textContent))) ||
-      allLeaves.find(el => /^(?:cat_doan_nhac|chon_doan_nhac|dong_thoi_gian)/.test(normAscii(el.textContent)));
-
-    const subAnchor =
-      allBtns.find(b => /^[-−–—+]\s*0[.,]\d+\s*s$/i.test((b.textContent || '').trim())) ||
-      allBtns.find(b => /chot_moc|tach_cau|them_cau|them_dong|tu_khop|hoan_tac/.test(normAscii(b.textContent))) ||
-      allLeaves.find(el => /^(?:phu_de|bien_tap_phu_de|loi_bai_hat)/.test(normAscii(el.textContent)));
-
-    const previewHint =
-      allLeaves.find(el => /^xem_truoc/.test(normAscii(el.textContent))) ||
-      main.querySelector('.phone-preview, .preview-phone, .video-preview, .preview-stage');
-
-    if (!exportAnchor || !waveAnchor || !subAnchor) return null;
-
-    let colsParent = getLCA(subAnchor, exportAnchor);
-    if (!colsParent || colsParent === document.body) return null;
-
-    if (colsParent.children.length === 2 && previewHint && !colsParent.contains(previewHint)) {
-      const wider = getLCA(colsParent, previewHint);
-      if (wider && wider !== document.body && !wider.contains(waveAnchor)) colsParent = wider;
-    }
-
-    const subsSec = directChild(colsParent, subAnchor);
-    const exportSec = directChild(colsParent, exportAnchor);
-    if (!subsSec || !exportSec || subsSec === exportSec) return null;
-
-    if (colsParent.contains(waveAnchor)) {
-      const timelineSec = directChild(colsParent, waveAnchor);
-      if (!timelineSec || timelineSec === subsSec || timelineSec === exportSec) return null;
-
-      let previewSec = (previewHint && colsParent.contains(previewHint)) ? directChild(colsParent, previewHint) : null;
-      if (!previewSec || previewSec === subsSec || previewSec === exportSec || previewSec === timelineSec) {
-        previewSec = [...colsParent.children].find(
-          c => c !== subsSec && c !== exportSec && c !== timelineSec && !isModalOrOverlay(c)
-        ) || null;
-      }
-      if (!previewSec) return null;
-
-      colsParent.setAttribute('data-nle-all4-grid', '1');
-      for (const sib of colsParent.children) {
-        if (sib !== previewSec && sib !== subsSec && sib !== exportSec && sib !== timelineSec && !isModalOrOverlay(sib)) {
-          sib.setAttribute('data-nle-hide-legacy', '1');
-        }
-      }
-      return { timelineSec, previewSec, subsSec, exportSec };
-    } else {
-      let previewSec = (previewHint && colsParent.contains(previewHint)) ? directChild(colsParent, previewHint) : null;
-      if (!previewSec || previewSec === subsSec || previewSec === exportSec) {
-        previewSec = [...colsParent.children].find(c => c !== subsSec && c !== exportSec && !isModalOrOverlay(c)) || null;
-      }
-      if (!previewSec) return null;
-
-      const step2Root = getLCA(colsParent, waveAnchor);
-      if (!step2Root || step2Root === document.body) return null;
-      const timelineSec = directChild(step2Root, waveAnchor);
-      const upperBranch = directChild(step2Root, colsParent);
-      if (!timelineSec || !upperBranch || timelineSec === upperBranch) return null;
-
-      step2Root.setAttribute('data-nle-step2-root', '1');
-      colsParent.setAttribute('data-nle-upper-grid', '1');
-
-      for (const sib of colsParent.children) {
-        if (sib !== previewSec && sib !== subsSec && sib !== exportSec && !isModalOrOverlay(sib)) {
-          sib.setAttribute('data-nle-hide-legacy', '1');
-        }
-      }
-
-      let cur = colsParent;
-      while (cur && cur !== step2Root && cur.parentElement) {
-        const p = cur.parentElement;
-        if (p !== step2Root) p.setAttribute('data-nle-upper-wrap', '1');
-        for (const sib of p.children) {
-          if (p === step2Root) {
-            if (sib !== upperBranch && sib !== timelineSec && !isModalOrOverlay(sib)) {
-              sib.setAttribute('data-nle-hide-legacy', '1');
-            }
-          } else if (sib !== cur && !sib.contains(colsParent) && !isModalOrOverlay(sib)) {
-            sib.setAttribute('data-nle-hide-legacy', '1');
-          }
-        }
-        cur = p;
-      }
-
-      if (new Set([timelineSec, previewSec, subsSec, exportSec]).size !== 4) return null;
-      return { timelineSec, previewSec, subsSec, exportSec };
-    }
+    const detailRoot = main.querySelector('.detail.preview');
+    if (!detailRoot) return null;
+    const previewSec = detailRoot.querySelector(':scope > .preview-art');
+    const subsSec = detailRoot.querySelector(':scope > .subtitle-editor');
+    const exportSec = detailRoot.querySelector(':scope > .export-panel');
+    const timelineSec = detailRoot.querySelector(':scope > .timeline-panel');
+    if (!previewSec || !subsSec || !exportSec || !timelineSec) return null;
+    detailRoot.setAttribute('data-nle-all4-grid', '1');
+    return { timelineSec, previewSec, subsSec, exportSec };
   }
 
-  // Read REAL Chorus `[startSec, endSec]` & `totalDur` from React's live Step 2 DOM + `<audio>`
   function readNativeChorusRange(timelineSec) {
-    if (tlState.draggingMode) return;
-    const aud = getActiveAudio();
-    if (aud && Number.isFinite(aud.duration) && aud.duration > 3) {
-      tlState.totalDur = aud.duration;
+    if (tlState.draggingMode || Date.now() < (tlState.commitCooldownUntil || 0)) return;
+    let bestDur = 0;
+    for (const a of document.querySelectorAll('main audio')) {
+      if (Number.isFinite(a.duration) && a.duration > bestDur) bestDur = a.duration;
     }
-
-    const rangeInps = [...timelineSec.querySelectorAll('input[type="number"], input[type="range"], input[type="text"]')].filter(
-      i => !i.closest('.nle-timeline-toprow')
-    );
-    if (rangeInps.length >= 2) {
-      const v0 = parseFlexTime(rangeInps[0].value);
-      const v1 = parseFlexTime(rangeInps[1].value);
-      if (v1 > v0 + 0.5) {
-        tlState.startSec = v0;
+    const seekSlider = timelineSec?.querySelector('.timeline-seek');
+    if (seekSlider) {
+      const m = parseFloat(seekSlider.max);
+      if (Number.isFinite(m) && m > 1.5 && m > bestDur) bestDur = m;
+    }
+    const timingInps = [...document.querySelectorAll('main .export-panel .timing input[type="number"]')];
+    if (timingInps[0]) {
+      const tm = parseFloat(timingInps[0].max);
+      if (Number.isFinite(tm) && tm > 1.5 && tm > bestDur) bestDur = tm;
+    }
+    if (bestDur > 3) tlState.totalDur = bestDur;
+    if (timingInps.length >= 2) {
+      const v0 = parseFloat(timingInps[0].value);
+      const v1 = parseFloat(timingInps[1].value);
+      if (Number.isFinite(v0) && Number.isFinite(v1) && v1 >= v0 + 0.5) {
+        tlState.startSec = Math.max(0, v0);
         tlState.endSec = v1;
-        const maxAttr = parseFloat(rangeInps[1].max);
-        if (Number.isFinite(maxAttr) && maxAttr > tlState.totalDur) tlState.totalDur = maxAttr;
         if (tlState.totalDur < v1) tlState.totalDur = v1;
-        return;
       }
-    }
-
-    const timeMatches = (timelineSec.textContent || '').match(/\b\d{1,2}:\d{2}(?:[.,]\d{1,2})?\b/g) || [];
-    if (timeMatches.length >= 2) {
-      const parsed = timeMatches.map(parseFlexTime);
-      if (parsed[1] > parsed[0] + 0.5) {
-        tlState.startSec = parsed[0];
-        tlState.endSec = parsed[1];
-      }
-      const maxSeen = Math.max(...parsed, tlState.endSec);
-      if (maxSeen > tlState.totalDur) tlState.totalDur = maxSeen;
     }
   }
 
-  function pushChorusRangeToNative(timelineSec, newStart, newEnd) {
-    const rangeInps = [...timelineSec.querySelectorAll('input[type="number"], input[type="range"], input[type="text"]')].filter(
-      i => !i.closest('.nle-timeline-toprow')
-    );
-    if (rangeInps.length >= 2) {
-      const usesColon = String(rangeInps[0].value || '').includes(':');
-      setReactInputVal(rangeInps[0], usesColon ? fmtRulerTick(newStart) : newStart.toFixed(2));
-      setReactInputVal(rangeInps[1], usesColon ? fmtRulerTick(newEnd) : newEnd.toFixed(2));
-    }
-    try {
-      window.dispatchEvent(new CustomEvent('nle-chorus-range-change', { detail: { start: newStart, end: newEnd } }));
-    } catch {}
+  function applySingleTimingInput(inp, valSec) {
+    if (!inp) return;
+    const cleanVal = String(Math.max(0, Math.round(valSec * 1000) / 1000));
+    const wasDisabled = inp.disabled;
+    if (wasDisabled) inp.disabled = false;
+    setReactInputVal(inp, cleanVal);
+    inp.dispatchEvent(new Event('blur', { bubbles: true }));
+    if (wasDisabled) inp.disabled = true;
   }
 
-  // 1. CARD 1: Spacious 9:16 Preview Stage + Single-Line Header + Unified Play/Pause Toggle
+  function pushChorusRangeToNative(_timelineSec, newStart, newEnd) {
+    const total = getEffectiveTotalDuration();
+    const s = Math.max(0, Math.round(newStart * 100) / 100);
+    const e = Math.min(Math.max(total, s + 1), Math.max(s + 1, Math.round(newEnd * 100) / 100));
+    tlState.startSec = s;
+    tlState.endSec = e;
+    tlState.commitCooldownUntil = Date.now() + 550;
+    const timingInps = [...document.querySelectorAll('main .export-panel .timing input[type="number"]')];
+    if (timingInps.length >= 2) {
+      const prevS = parseFloat(timingInps[0].value);
+      const prevE = parseFloat(timingInps[1].value);
+      const sChanged = !Number.isFinite(prevS) || Math.abs(prevS - s) > 0.005;
+      const eChanged = !Number.isFinite(prevE) || Math.abs(prevE - e) > 0.005;
+      if (sChanged && eChanged) {
+        if (Number.isFinite(prevE) && s >= prevE) {
+          applySingleTimingInput(timingInps[1], e);
+          setTimeout(() => applySingleTimingInput(document.querySelectorAll('main .export-panel .timing input[type="number"]')[0], s), 55);
+        } else {
+          applySingleTimingInput(timingInps[0], s);
+          setTimeout(() => applySingleTimingInput(document.querySelectorAll('main .export-panel .timing input[type="number"]')[1], e), 55);
+        }
+      } else if (sChanged) applySingleTimingInput(timingInps[0], s);
+      else if (eChanged) applySingleTimingInput(timingInps[1], e);
+    }
+    const inpS = document.getElementById('nle-f-start');
+    const inpE = document.getElementById('nle-f-end');
+    if (inpS && document.activeElement !== inpS) inpS.value = fmtTimecode(s);
+    if (inpE && document.activeElement !== inpE) inpE.value = fmtTimecode(e);
+    const durEl = document.getElementById('nle-f-dur');
+    if (durEl) durEl.textContent = `${Math.max(1, e - s).toFixed(2)} giây`;
+  }
+
   function structurePreviewCard(previewSec, timelineSec) {
+    previewSec.removeAttribute('data-nle-hide-legacy');
     previewSec.setAttribute('data-nle-pane', 'preview');
-
-    const canvas = previewSec.querySelector('canvas:not(#nle-timeline-canvas):not(#nle-subtrack-canvas)');
-    if (canvas) {
-      if (!canvas.hasAttribute('data-nle-portrait-canvas')) {
-        canvas.setAttribute('data-nle-portrait-canvas', '1');
-        canvas.addEventListener('click', () => togglePlaybackNow(timelineSec));
-      }
-      let cur = canvas;
-      while (cur && cur.parentElement && cur.parentElement !== previewSec) {
-        const p = cur.parentElement;
-        p.setAttribute('data-nle-canvas-stage', '1');
-        for (const sib of p.children) {
-          if (sib !== cur && !sib.contains(canvas)) sib.setAttribute('data-nle-hide-legacy', '1');
-        }
-        cur = p;
-      }
-      for (const ch of [...previewSec.children]) {
-        if (ch.classList.contains('nle-pane-hdr') || ch.classList.contains('nle-preview-transport')) continue;
-        if (ch === canvas || ch.contains(canvas)) continue;
-        ch.setAttribute('data-nle-hide-legacy', '1');
-      }
-    } else {
-      const rawChildren = [...previewSec.children].filter(
-        ch => !ch.classList.contains('nle-pane-hdr') && !ch.classList.contains('nle-preview-transport')
-      );
-      let stageBranch = rawChildren.find(ch => ch.hasAttribute('data-nle-dom-stage-wrap') || ch.hasAttribute('data-nle-dom-stage'));
-      if (!stageBranch && rawChildren.length > 0) {
-        const nonTrivial = rawChildren.filter(ch => {
-          if (/^H[1-6]$|^BUTTON$/i.test(ch.tagName)) return false;
-          const a = normAscii(ch.textContent);
-          if (ch.children.length <= 2 && (a === 'xem_truoc' || a === 'xem_truoc_9_16' || a === 'play')) return false;
-          return true;
+    const posterFig = previewSec.querySelector('figure.poster');
+    if (posterFig) {
+      posterFig.removeAttribute('data-nle-hide-legacy');
+      posterFig.setAttribute('data-nle-orig-poster', '1');
+      if (!posterFig.dataset.nlePlayBound) {
+        posterFig.dataset.nlePlayBound = '1';
+        posterFig.addEventListener('click', ev => {
+          ev.stopPropagation();
+          togglePlaybackNow(timelineSec);
         });
-        stageBranch = nonTrivial[0] || rawChildren[rawChildren.length - 1];
-      }
-      if (stageBranch) {
-        for (const ch of rawChildren) {
-          if (ch !== stageBranch) ch.setAttribute('data-nle-hide-legacy', '1');
-        }
-        for (const b of stageBranch.querySelectorAll('button')) b.setAttribute('data-nle-hide-legacy', '1');
-        const innerFrame = [...stageBranch.children].find(
-          c => !c.hasAttribute('data-nle-hide-legacy') && c.tagName === 'DIV' && stageBranch.children.length === 1
-        );
-        const targetStage = innerFrame || stageBranch;
-        if (innerFrame) stageBranch.setAttribute('data-nle-dom-stage-wrap', '1');
-        if (!targetStage.hasAttribute('data-nle-dom-stage')) {
-          targetStage.setAttribute('data-nle-dom-stage', '1');
-          targetStage.addEventListener('click', () => togglePlaybackNow(timelineSec));
-        }
       }
     }
-
     // Single-line guaranteed Header (only 2 clean icons on right — zero wrapping!)
     if (!previewSec.querySelector('.nle-pane-hdr')) {
       const hdr = document.createElement('div');
       hdr.className = 'nle-pane-hdr';
       hdr.innerHTML = `
         <span class="nle-pane-hdr-title">
-          Xem trước (9:16) · <span id="nle-prev-meta" style="font-weight:500;color:#d4d4d8">1080x1920 · ${fmtTimecode(tlState.playheadSec)}</span>
+          Xem trước (9:16) · <span id="nle-prev-meta" class="nle-prev-meta-sub">1080x1920 · ${fmtTimecode(tlState.playheadSec)}</span>
         </span>
         <div class="nle-pane-hdr-actions">
           <button type="button" class="nle-hdr-sq-btn" id="nle-bg-pick-btn" title="Đổi ảnh nền khung xem trước 9:16">${SVG.bgFrame}</button>
           <button type="button" class="nle-hdr-sq-btn" id="nle-zoom-prev-btn" title="Phóng lớn / Thu nhỏ khung 9:16">${SVG.expand}</button>
         </div>
       `;
-      hdr.querySelector('#nle-bg-pick-btn')?.addEventListener('click', () => window.__nlePickCustomBackdrop?.());
+      hdr.querySelector('#nle-bg-pick-btn')?.addEventListener('click', () => previewSec.querySelector('.theme-picker button')?.click());
       hdr.querySelector('#nle-zoom-prev-btn')?.addEventListener('click', () => previewSec.classList.toggle('is-theater-zoom'));
       previewSec.insertBefore(hdr, previewSec.firstChild);
     }
@@ -736,21 +562,21 @@
 
       const seekInp = tr.querySelector('#nle-preview-seek');
       seekInp?.addEventListener('input', () => {
-        const ratio = Number(seekInp.value) / 1000;
-        const targetSec = ratio * Math.max(1, tlState.totalDur || tlState.endSec || 60);
+        const targetSec = (Number(seekInp.value) / 1000) * Math.max(1, getEffectiveTotalDuration());
         tlState.playheadSec = targetSec;
-        const aud = getActiveAudio();
-        if (aud) { try { aud.currentTime = targetSec; } catch {} }
+        window.__nleSeekSeconds?.(targetSec);
         syncPlayPauseButtonUi(timelineSec);
       });
 
       const volInp = tr.querySelector('#nle-tr-vol');
+      const curV = typeof window.__nleGetVolume === 'function' ? window.__nleGetVolume() : 0.9;
+      if (volInp && Number.isFinite(curV)) volInp.value = String(Math.round(curV * 100));
       volInp?.addEventListener('input', () => {
-        const aud = getActiveAudio();
-        if (aud) {
-          aud.volume = Math.max(0, Math.min(1, Number(volInp.value) / 100));
-          aud.muted = aud.volume === 0;
-        }
+        const v01 = Math.max(0, Math.min(1, Number(volInp.value) / 100));
+        if (v01 > 0) tlState.lastNonZeroVol = v01;
+        window.__nleSetVolume?.(v01);
+        for (const a of document.querySelectorAll('audio')) { a.volume = v01; a.muted = v01 === 0; }
+        tr.querySelector('#nle-tr-mute')?.classList.toggle('is-on', v01 === 0);
       });
 
       tr.addEventListener('click', ev => {
@@ -761,25 +587,28 @@
           return;
         }
         const act = b.dataset.tr;
-        const aud = getActiveAudio();
         const tlBtns = [...timelineSec.querySelectorAll('button')].filter(x => !x.closest('.nle-timeline-toprow'));
-
         if (act === 'prev') {
-          tlState.playheadSec = tlState.startSec;
-          if (aud) { try { aud.currentTime = tlState.startSec; } catch {} }
+          tlState.playheadSec = window.__nleStepCue ? window.__nleStepCue(-1) : tlState.startSec;
+          drawInteractiveTimeline();
         } else if (act === 'next') {
-          const sugBtn = tlBtns.find(x => /goi_y|ai_chon/.test(normAscii(x.textContent)));
-          if (sugBtn) sugBtn.click();
-          else if (aud) { try { aud.currentTime = tlState.endSec; } catch {} }
+          tlState.playheadSec = window.__nleStepCue ? window.__nleStepCue(1) : tlState.endSec;
+          drawInteractiveTimeline();
         } else if (act === 'loop') {
-          tlState.loopEnabled = !tlState.loopEnabled;
-          b.classList.toggle('is-on', tlState.loopEnabled);
           tlBtns.find(x => /lap_lai|lap_doan/.test(normAscii(x.textContent)))?.click();
+          setTimeout(() => {
+            const on = window.__nleGetLoopCut ? window.__nleGetLoopCut() : !tlState.loopEnabled;
+            tlState.loopEnabled = on;
+            b.classList.toggle('is-on', on);
+          }, 20);
         } else if (act === 'mute') {
-          if (aud) {
-            aud.muted = !aud.muted;
-            b.classList.toggle('is-on', aud.muted);
-          }
+          const cv = window.__nleGetVolume ? window.__nleGetVolume() : 0.85;
+          const nv = cv > 0.01 ? 0 : (tlState.lastNonZeroVol || 0.85);
+          if (cv > 0.01) tlState.lastNonZeroVol = cv;
+          window.__nleSetVolume?.(nv);
+          if (volInp) volInp.value = String(Math.round(nv * 100));
+          for (const a of document.querySelectorAll('audio')) { a.volume = nv; a.muted = nv === 0; }
+          b.classList.toggle('is-on', nv === 0);
         }
       });
 
@@ -788,14 +617,7 @@
     syncPlayPauseButtonUi(timelineSec);
   }
 
-  // 2. CARD 2: Center Bilingual Subtitles 1-Tier Spreadsheet (Fixes Unicode Minus `−0,2s` & Stacked Inputs!)
-  function isRowActionAnchorButton(b) {
-    const raw = (b.textContent || '').trim();
-    if (/^[-−–—+]\s*0[.,]\d+\s*s$/i.test(raw)) return true;
-    const a = normAscii(raw);
-    return a === 'chot_moc' || a === 'tach_cau' || a.startsWith('gop_xuong');
-  }
-
+  // 2. Subtitle editor
   function structureSubtitlesCard(subsSec, st) {
     if (!subsSec) return [];
     subsSec.setAttribute('data-nle-pane', 'subtitles');
@@ -816,14 +638,13 @@
       const sh = document.createElement('div');
       sh.className = 'nle-pane-hdr';
       sh.innerHTML = `
-        <span class="nle-pane-hdr-title">Biên tập phụ đề song ngữ (Bilingual Subtitles)</span>
+        <span class="nle-pane-hdr-title">Biên tập phụ đề</span>
         <div class="nle-pane-hdr-actions">
-          <button type="button" class="nle-hdr-sq-btn" id="nle-toggle-style-tools" title="Mở / Đóng tùy chỉnh Tên bài, Phông chữ & Nguồn lời">${SVG.gear}</button>
+          <button type="button" class="nle-hdr-btn" id="nle-toggle-style-tools" aria-haspopup="dialog">${SVG.gear}<span>Cài đặt phụ đề</span></button>
         </div>
       `;
       sh.querySelector('#nle-toggle-style-tools')?.addEventListener('click', () => {
-        st.showLegacyTools = !st.showLegacyTools;
-        enhanceStep2Workspace();
+        subsSec.querySelector('#nle-subtitle-settings')?.showModal();
       });
       subsSec.insertBefore(sh, subsSec.firstChild);
     }
@@ -848,12 +669,74 @@
         const nativeBtns = [...subsSec.querySelectorAll('button')].filter(
           x => !x.closest('#nle-sub-toolbar, .nle-pane-hdr, .nle-cell-ctrls')
         );
-        if (act === 'add') nativeBtns.find(x => /them_cau|them_dong/.test(normAscii(x.textContent)))?.click();
-        else if (act === 'align' || act === 'sync') nativeBtns.find(x => /tu_khop|dong_bo/.test(normAscii(x.textContent)))?.click();
-        else if (act === 'trans') {
-          const dBtn = nativeBtns.find(x => /dich/.test(normAscii(x.textContent)));
-          if (dBtn) dBtn.click();
-          else { st.showLegacyTools = !st.showLegacyTools; enhanceStep2Workspace(); }
+        if (act === 'add') {
+          if (typeof window.__nleAddSubtitleLineNow === 'function') window.__nleAddSubtitleLineNow();
+          else nativeBtns.find(x => /them_cau|them_dong/.test(normAscii(x.textContent)))?.click();
+        } else if (act === 'align') {
+          if (typeof window.__nleRunAiAlignOrTranscribe === 'function') window.__nleRunAiAlignOrTranscribe();
+          else nativeBtns.find(x => /tu_khop/.test(normAscii(x.textContent)))?.click();
+        } else if (act === 'sync') {
+          let syncBar = document.getElementById('nle-sync-offset-bar');
+          if (!syncBar) {
+            syncBar = document.createElement('div');
+            syncBar.id = 'nle-sync-offset-bar';
+            syncBar.innerHTML = `
+              <span class="nle-sync-lbl">Đồng bộ nhịp toàn bài:</span>
+              <button type="button" class="nle-nudge-btn" data-off="-0.5">-0.5s</button>
+              <button type="button" class="nle-nudge-btn" data-off="-0.1">-0.1s</button>
+              <span class="nle-sync-readout" id="nle-sync-val">0.00s</span>
+              <button type="button" class="nle-nudge-btn" data-off="0.1">+0.1s</button>
+              <button type="button" class="nle-nudge-btn" data-off="0.5">+0.5s</button>
+              <button type="button" class="nle-nudge-btn" data-off="reset">Đặt lại 0s</button>
+              <button type="button" class="nle-sub-toolbtn nle-ml-auto" data-off="snap">⚡ Căn khít đầu/cuối câu</button>
+            `;
+            const refreshOff = () => {
+              const v = Number(window.__nleGetLyricOffset?.() || 0);
+              const el = syncBar.querySelector('#nle-sync-val');
+              if (el) el.textContent = (v > 0 ? '+' : '') + v.toFixed(2) + 's';
+            };
+            syncBar.addEventListener('click', sev => {
+              const ob = sev.target.closest('button');
+              if (!ob) return;
+              const cmd = ob.dataset.off;
+              if (cmd === 'reset') window.__nleAdjustLyricOffset?.(0, true);
+              else if (cmd === 'snap') window.__nleSnapChorusToPhrases?.();
+              else window.__nleAdjustLyricOffset?.(Number(cmd), false);
+              setTimeout(refreshOff, 25);
+            });
+            tb.insertAdjacentElement('afterend', syncBar);
+            refreshOff();
+          } else {
+            syncBar.classList.toggle('nle-hidden');
+          }
+          b.classList.toggle('is-active-tool', !syncBar.classList.contains('nle-hidden'));
+        } else if (act === 'trans') {
+          window.__nleTriggerTranslateNow?.();
+        }
+      });
+      window.addEventListener('nle-translate-state', ev => {
+        const btn = tb.querySelector('button[data-sact="trans"]');
+        const sp = btn?.querySelector('span');
+        if (sp) sp.textContent = ev?.detail?.busy ? 'Đang dịch...' : 'Dịch Việt';
+        btn?.classList.toggle('is-active-tool', Boolean(ev?.detail?.busy));
+      });
+      window.addEventListener('nle-align-state', ev => {
+        const btn = tb.querySelector('button[data-sact="align"]');
+        const sp = btn?.querySelector('span');
+        if (!sp) return;
+        if (ev?.detail?.busy) {
+          sp.textContent = ev.detail.label || 'Đang khớp AI...';
+          btn.classList.add('is-active-tool');
+        } else if (ev?.detail?.done) {
+          sp.textContent = ev.detail.label || '✓ Đã khớp AI';
+          btn.classList.add('is-active-tool');
+          setTimeout(() => {
+            sp.textContent = 'Tự động khớp AI';
+            btn.classList.remove('is-active-tool');
+          }, 2400);
+        } else {
+          sp.textContent = 'Tự động khớp AI';
+          btn.classList.remove('is-active-tool');
         }
       });
       tb.querySelector('#nle-sub-search')?.addEventListener('input', ev => {
@@ -866,29 +749,16 @@
       subsSec.insertBefore(tb, subsSec.children[1] || null);
     }
 
-    // Multi-anchor Lyric Row Finder (handles `-0,2s`, Unicode `−0,2s`, `+0.1s`, `Chốt mốc`, `Tách câu`!)
-    let listContainer = null;
-    const processedRows = new Set();
-
-    for (const anchorBtn of subsSec.querySelectorAll('button')) {
-      if (anchorBtn.closest('#nle-sub-toolbar, .nle-pane-hdr, .nle-cell-ctrls')) continue;
-      if (!isRowActionAnchorButton(anchorBtn)) continue;
-
-      let row = anchorBtn.parentElement;
-      while (row && row !== subsSec) {
-        const inpCount = row.querySelectorAll('input[type="text"], input:not([type]), textarea').length;
-        if (inpCount >= 1) break;
-        row = row.parentElement;
+    const list = subsSec.querySelector(':scope > [data-nle-sub-list]');
+    const rows = [...(list?.querySelectorAll(':scope > [data-nle-lyric-row]') || [])];
+    const search = subsSec.querySelector('#nle-sub-search')?.value.trim().toLowerCase();
+    for (const row of rows) {
+      const rowInps = [...row.querySelectorAll('textarea')];
+      if (rowInps.length === 0) continue;
+      if (search) {
+        const text = rowInps.map(input => input.value).join(' ').toLowerCase();
+        row.classList.toggle('nle-hidden', !text.includes(search));
       }
-      // Guard: a single lyric row has 1..3 text inputs (never >= 4 which would be the whole list!)
-      if (!row || row === subsSec) continue;
-      const rowInps = [...row.querySelectorAll('input[type="text"], input:not([type]), textarea')];
-      if (rowInps.length < 1 || rowInps.length > 3 || processedRows.has(row)) continue;
-      processedRows.add(row);
-
-      row.setAttribute('data-nle-lyric-row', '1');
-      listContainer = row.parentElement;
-      listContainer?.setAttribute('data-nle-sub-list', '1');
 
       const rowBtns = [...row.querySelectorAll('button')].filter(x => !x.closest('.nle-cell-ctrls'));
       const minusBtn = rowBtns.find(x => /^[-−–—]\s*0[.,]\d+\s*s$/i.test((x.textContent || '').trim()));
@@ -918,15 +788,10 @@
         }
       }
 
-      // Parse real timestamp from native time pill (plus any fine 0.1s nudge delta)
-      const rawTc = (timeBtn?.getAttribute('title') || '').match(/\d+:\d{2}(?:[.,]\d+)?/)?.[0] || (timeBtn?.textContent || '0:00').trim();
-      const baseSec = parseFlexTime(rawTc);
-      const prevBase = Number(row.dataset.nleBaseSec ?? NaN);
-      if (!Number.isFinite(prevBase) || Math.abs(prevBase - baseSec) >= 0.45) {
-        row.dataset.nleBaseSec = String(baseSec);
-        row.dataset.nleFineOffset = '0';
-      }
-      const exactSec = Math.max(0, baseSec + Number(row.dataset.nleFineOffset || 0));
+      const exactAttr = parseFloat(row.getAttribute('data-exact-sec') ?? '');
+      const lyricTimeEl = row.querySelector('.lyric-time');
+      const rawTc = (lyricTimeEl?.textContent || '').trim() || (timeBtn?.textContent || '0:00').trim();
+      const exactSec = (Number.isFinite(exactAttr) && exactAttr >= 0) ? exactAttr : Math.max(0, parseFlexTime(rawTc));
       row.dataset.nleTimeSec = String(exactSec);
 
       let tcSpan = row.querySelector(':scope > .nle-cell-tc');
@@ -935,13 +800,10 @@
         tcSpan.className = 'nle-cell-tc';
         tcSpan.title = 'Bấm để nghe từ câu này';
         tcSpan.addEventListener('click', () => {
-          timeBtn?.click();
+          rowInps[0]?.focus();
           const s = Number(row.dataset.nleTimeSec || 0);
           tlState.playheadSec = s;
-          const aud = getActiveAudio();
-          if (aud) { try { aud.currentTime = s; } catch {} }
-          for (const r of subsSec.querySelectorAll('[data-nle-lyric-row="1"]')) r.classList.remove('is-playing-line');
-          row.classList.add('is-playing-line');
+          window.__nleSeekSeconds?.(s);
         });
         row.insertBefore(tcSpan, row.firstChild);
       }
@@ -967,28 +829,24 @@
           if (!ab) return;
           ev.stopPropagation();
           const ract = ab.dataset.ract;
-          if (ract === 'minus') {
-            row.dataset.nleFineOffset = String((Number(row.dataset.nleFineOffset || 0) - 0.1));
-            minusBtn?.click();
-          } else if (ract === 'plus') {
-            row.dataset.nleFineOffset = String((Number(row.dataset.nleFineOffset || 0) + 0.1));
-            plusBtn?.click();
-          } else if (ract === 'edit') {
+          if (ract === 'minus') minusBtn?.click();
+          else if (ract === 'plus') plusBtn?.click();
+          else if (ract === 'edit') {
             for (const other of subsSec.querySelectorAll('.nle-row-popmenu')) {
               if (other !== pop) other.classList.add('nle-hidden');
             }
             pop?.classList.toggle('nle-hidden');
           } else {
             pop?.classList.add('nle-hidden');
-            if (ract === 'mark') markBtn?.click();
+            if (ract === 'mark') {
+              const lid = row.getAttribute('data-line-id');
+              if (lid && window.__nlePinLineToTime) window.__nlePinLineToTime(lid, tlState.playheadSec);
+              else markBtn?.click();
+            }
             else if (ract === 'split') splitBtn?.click();
             else if (ract === 'merge') mergeBtn?.click();
             else if (ract === 'del') delBtn?.click();
           }
-        });
-        row.addEventListener('focusin', () => {
-          for (const r of subsSec.querySelectorAll('[data-nle-lyric-row="1"]')) r.classList.remove('is-playing-line');
-          row.classList.add('is-playing-line');
         });
         subsSec.addEventListener('click', () => pop?.classList.add('nle-hidden'));
         row.appendChild(ctrls);
@@ -1001,55 +859,28 @@
       }
     }
 
-    // Hide ALL legacy metadata/drawer boxes (`Tên bài hiển thị`, `Kiểu chữ & Bố cục`, `Công cụ phụ đề`, `Lời gốc/Tiếng Việt`, `Tìm hoặc dán lời khác`)!
-    if (listContainer) {
-      let curBranch = listContainer;
-      while (curBranch && curBranch.parentElement && curBranch.parentElement !== subsSec) {
-        curBranch.parentElement.setAttribute('data-nle-sub-list-branch', '1');
-        for (const sib of curBranch.parentElement.children) {
-          if (sib !== curBranch && !sib.contains(listContainer)) {
-            if (st.showLegacyTools) sib.removeAttribute('data-nle-hide-legacy');
-            else sib.setAttribute('data-nle-hide-legacy', '1');
-          }
-        }
-        curBranch = curBranch.parentElement;
-      }
-      const topListBranch = directChild(subsSec, listContainer) || listContainer;
-      if (topListBranch !== listContainer) topListBranch.setAttribute('data-nle-sub-list-branch', '1');
-      for (const ch of [...subsSec.children]) {
-        if (ch.classList.contains('nle-pane-hdr') || ch.id === 'nle-sub-toolbar' || ch === topListBranch) continue;
-        if (st.showLegacyTools) ch.removeAttribute('data-nle-hide-legacy');
-        else ch.setAttribute('data-nle-hide-legacy', '1');
-      }
-    } else if (!st.showLegacyTools) {
-      // Even when 0 rows exist yet, hide the top `Tên bài hiển thị` / `Kiểu chữ` metadata cards cleanly
-      for (const ch of [...subsSec.children]) {
-        if (ch.classList.contains('nle-pane-hdr') || ch.id === 'nle-sub-toolbar') continue;
-        const a = normAscii(ch.textContent);
-        if (a.includes('ten_bai_hien_thi') || a.includes('kieu_chu_bo_cuc')) {
-          ch.setAttribute('data-nle-hide-legacy', '1');
-        }
-      }
-    }
-
-    const rows = [...subsSec.querySelectorAll('[data-nle-lyric-row="1"]')];
-    if (rows.length > 0 && !rows.some(r => r.classList.contains('is-playing-line'))) {
-      rows[0]?.classList.add('is-playing-line');
-    }
-
-    return rows.map(r => {
+    const domRowsById = new Map();
+    const domRowsModel = rows.map(r => {
       const origInp = r.querySelector('[data-nle-line-role="orig"]') || r.querySelector('input, textarea');
-      return { row: r, time: Number(r.dataset.nleTimeSec || 0), text: (origInp?.value || '').trim() };
+      const transInp = r.querySelector('[data-nle-line-role="trans"]');
+      const lid = r.getAttribute('data-line-id') || '';
+      const obj = { id: lid, row: r, time: Number(r.dataset.nleTimeSec || 0), text: (origInp?.value || transInp?.value || '').trim(), trans: (transInp?.value || '').trim() };
+      if (lid) domRowsById.set(lid, obj);
+      return obj;
     });
+    const fullCatalog = Array.isArray(window.__NLE_FULL_SUBS__) ? window.__NLE_FULL_SUBS__ : [];
+    if (fullCatalog.length > domRowsModel.length) {
+      return fullCatalog.map(item => {
+        if (item.id && domRowsById.has(item.id)) return domRowsById.get(item.id);
+        return { id: item.id || '', row: null, time: Number(item.time) || 0, text: String(item.text || item.translation || '').trim(), trans: String(item.translation || '').trim() };
+      });
+    }
+    return domRowsModel;
   }
 
   // 3. CARD 3: Right Spec-Sheet Inspector
   function structureInspectorCard(exportSec, st, clipDur) {
     exportSec.setAttribute('data-nle-pane', 'inspector');
-
-    const nativeQueueBtn = [...exportSec.querySelectorAll('button')].find(
-      b => /danh_sach_cho|hang_doi/.test(normAscii(b.textContent))
-    );
 
     let liveExportStatus = '';
     for (const el of exportSec.querySelectorAll('div, span, p, strong')) {
@@ -1064,7 +895,7 @@
     }
 
     for (const ch of [...exportSec.children]) {
-      if (ch.classList.contains('nle-pane-hdr') || ch.id === 'nle-spec-form' || ch.classList.contains('nle-export-cta-box')) continue;
+      if (ch.matches('.nle-pane-hdr, #nle-spec-form, .nle-export-cta-box, .queue-box')) continue;
       ch.setAttribute('data-nle-hide-legacy', '1');
     }
 
@@ -1074,11 +905,20 @@
       eh.innerHTML = `
         <span class="nle-pane-hdr-title">Cấu hình & Xuất video</span>
         <div class="nle-pane-hdr-actions">
-          ${nativeQueueBtn ? '<button type="button" class="nle-hdr-sq-btn" id="nle-add-queue-proxy" title="Thêm vào danh sách chờ xuất hàng loạt">+</button>' : ''}
+          <button type="button" class="nle-hdr-btn" id="nle-add-queue-proxy">Thêm vào hàng đợi</button>
         </div>
       `;
-      eh.querySelector('#nle-add-queue-proxy')?.addEventListener('click', () => nativeQueueBtn?.click());
+      eh.querySelector('#nle-add-queue-proxy')?.addEventListener('click', () => {
+        exportSec.querySelector('[data-nle-queue-action]')?.click();
+      });
       exportSec.insertBefore(eh, exportSec.firstChild);
+    }
+    const queueButton = exportSec.querySelector('#nle-add-queue-proxy');
+    if (queueButton) {
+      const count = Number(window.__nleGetQueueCount?.() || 0);
+      const label = count ? `Thêm vào hàng đợi (${count})` : 'Thêm vào hàng đợi';
+      if (queueButton.textContent !== label) queueButton.textContent = label;
+      queueButton.disabled = exportSec.querySelector('[data-nle-queue-action]')?.disabled ?? true;
     }
 
     const shortSongName = String(st.projectTitle || 'Video mới').split(' - ')[0].trim();
@@ -1089,54 +929,62 @@
       const p = st.prefs;
       form.innerHTML = `
         <div class="nle-form-row">
-          <span class="nle-form-lbl">Tên video:</span>
+          <label class="nle-form-lbl" for="nle-f-title">Tên video:</label>
           <input type="text" class="nle-form-ctrl" id="nle-f-title" value="${escHtml(shortSongName)} - Tiktok Music" />
         </div>
         <div class="nle-form-row">
-          <span class="nle-form-lbl">Định dạng:</span>
-          <select class="nle-form-ctrl" data-pref="format">
+          <label class="nle-form-lbl" for="nle-pref-format">Định dạng:</label>
+          <select id="nle-pref-format" class="nle-form-ctrl" data-pref="format">
             <option value="mp4_h264_aac">MP4 (H.264 / AAC)</option>
             <option value="mp4_nvenc">MP4 (H.264 NVENC RTX)</option>
           </select>
         </div>
         <div class="nle-form-row">
-          <span class="nle-form-lbl">Tỷ lệ:</span>
-          <select class="nle-form-ctrl" data-pref="resolution">
+          <label class="nle-form-lbl" for="nle-pref-resolution">Tỷ lệ:</label>
+          <select id="nle-pref-resolution" class="nle-form-ctrl" data-pref="resolution">
             <option value="1080x1920">9:16 Vertical (1080x1920) TikTok</option>
             <option value="1440x2560">9:16 2K QHD (1440x2560)</option>
           </select>
         </div>
         <div class="nle-form-row">
-          <span class="nle-form-lbl">Tốc độ khung hình:</span>
-          <select class="nle-form-ctrl" data-pref="fps">
+          <label class="nle-form-lbl" for="nle-pref-fps">Tốc độ khung hình:</label>
+          <select id="nle-pref-fps" class="nle-form-ctrl" data-pref="fps">
             <option value="60">60 FPS</option>
             <option value="30">30 FPS</option>
           </select>
         </div>
         <div class="nle-form-row">
-          <span class="nle-form-lbl">Âm thanh:</span>
-          <select class="nle-form-ctrl" data-pref="audioBitrate">
+          <label class="nle-form-lbl" for="nle-pref-audioBitrate">Âm thanh:</label>
+          <select id="nle-pref-audioBitrate" class="nle-form-ctrl" data-pref="audioBitrate">
             <option value="320k">320 kbps (AAC)</option>
             <option value="256k">256 kbps (AAC)</option>
           </select>
         </div>
         <div class="nle-form-row">
-          <span class="nle-form-lbl">Căn mốc chữ:</span>
-          <select class="nle-form-ctrl" data-pref="phraseSnap">
+          <label class="nle-form-lbl" for="nle-pref-phraseSnap">Căn mốc chữ:</label>
+          <select id="nle-pref-phraseSnap" class="nle-form-ctrl" data-pref="phraseSnap">
             <option value="-0.25s / +0.40s">-0.25s / +0.40s</option>
             <option value="0.00s / 0.00s">Giữ nguyên mốc gốc</option>
           </select>
         </div>
         <div class="nle-form-row">
-          <span class="nle-form-lbl">Khóa phòng thu:</span>
-          <select class="nle-form-ctrl" data-pref="studioLock">
+          <label class="nle-form-lbl" for="nle-pref-studioLock">Khóa phòng thu:</label>
+          <select id="nle-pref-studioLock" class="nle-form-ctrl" data-pref="studioLock">
             <option value="true">Bật (±1.8s)</option>
             <option value="false">Tắt (Remix / Live)</option>
           </select>
         </div>
         <div class="nle-form-row">
           <span class="nle-form-lbl">Thư mục xuất:</span>
-          <input type="text" class="nle-form-ctrl" id="nle-f-outdir" readonly style="cursor:pointer" title="Bấm để chọn thư mục lưu video" value="${escHtml(p.outputDir)}" />
+          <button type="button" class="nle-form-ctrl nle-clickable-ctrl" id="nle-f-outdir" aria-label="Chọn thư mục xuất video" title="${escHtml(p.outputDir)}">${escHtml(p.outputDir)}</button>
+        </div>
+        <div class="nle-form-row">
+          <span class="nle-form-lbl">Mốc cắt (Đầu–Cuối):</span>
+          <div class="nle-range-edit-pair">
+            <input type="text" class="nle-form-ctrl nle-tc-inp" id="nle-f-start" value="${fmtTimecode(tlState.startSec)}" />
+            <span class="nle-range-arrow">→</span>
+            <input type="text" class="nle-form-ctrl nle-tc-inp" id="nle-f-end" value="${fmtTimecode(tlState.endSec)}" />
+          </div>
         </div>
         <div class="nle-form-row">
           <span class="nle-form-lbl">Thời lượng đoạn:</span>
@@ -1144,6 +992,10 @@
         </div>
       `;
 
+      for (const sel of form.querySelectorAll('select[data-pref]')) {
+        const k = sel.dataset.pref;
+        if (p[k] !== undefined) sel.value = String(p[k]);
+      }
       form.addEventListener('change', ev => {
         const key = ev.target?.dataset?.pref;
         if (!key) return;
@@ -1152,13 +1004,36 @@
         if (key === 'studioLock') val = val === 'true';
         st.prefs[key] = val;
         window.tiktok?.nleSavePrefs?.({ [key]: val });
+        if (key === 'phraseSnap' && val === '-0.25s / +0.40s') window.__nleSnapChorusToPhrases?.();
       });
 
-      form.querySelector('#nle-f-outdir')?.addEventListener('click', async ev => {
-        const next = await window.tiktok?.nlePickDir?.();
-        if (next && next.outputDir) {
-          st.prefs.outputDir = next.outputDir;
-          ev.target.value = next.outputDir;
+      const commitTypedRange = () => {
+        const sEl = document.getElementById('nle-f-start');
+        const eEl = document.getElementById('nle-f-end');
+        if (!sEl || !eEl) return;
+        const ns = parseFlexTime(sEl.value);
+        const ne = parseFlexTime(eEl.value);
+        if (ne >= ns + 1) {
+          pushChorusRangeToNative(document.querySelector('main [data-nle-timeline-dock="1"]'), ns, ne);
+          drawInteractiveTimeline();
+        }
+      };
+      for (const id of ['nle-f-start', 'nle-f-end']) {
+        const el = form.querySelector('#' + id);
+        el?.addEventListener('change', commitTypedRange);
+        el?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); commitTypedRange(); el.blur(); } });
+      }
+      const outputDirButton = form.querySelector('#nle-f-outdir');
+      outputDirButton?.addEventListener('click', async () => {
+        try {
+          const next = await window.tiktok?.nlePickDir?.();
+          if (next?.outputDir) {
+            st.prefs.outputDir = next.outputDir;
+            outputDirButton.textContent = next.outputDir;
+            outputDirButton.title = next.outputDir;
+          }
+        } catch (error) {
+          window.dispatchEvent(new CustomEvent('nle-output-error', { detail: error.message }));
         }
       });
 
@@ -1169,17 +1044,12 @@
         <div class="nle-export-eta" id="nle-export-eta">Sẵn sàng xuất · Ước tính xử lý ~${Math.max(5, Math.round(clipDur * 0.28))} giây</div>
       `;
       cta.querySelector('#nle-primary-export-btn')?.addEventListener('click', () => {
-        const expNow = [...exportSec.querySelectorAll('button')].find(
-          b => b.id !== 'nle-primary-export-btn' && /xuat_video_ngay|^xuat_ngay$|xuat_video/.test(normAscii(b.textContent))
-        );
-        expNow?.click();
+        exportSec.querySelector('[data-nle-export-action]')?.click();
       });
 
       exportSec.appendChild(form);
       exportSec.appendChild(cta);
-      upgradeStep2InspectorSelectsNow();
     } else {
-      upgradeStep2InspectorSelectsNow();
       const tInp = document.getElementById('nle-f-title');
       if (tInp && document.activeElement !== tInp && tInp.dataset.lastProject !== shortSongName) {
         tInp.dataset.lastProject = shortSongName;
@@ -1187,10 +1057,22 @@
       }
       const dEl = document.getElementById('nle-f-dur');
       if (dEl) dEl.textContent = `${clipDur.toFixed(2)} giây`;
+      const sInp = document.getElementById('nle-f-start');
+      if (sInp && document.activeElement !== sInp && !tlState.draggingMode) sInp.value = fmtTimecode(tlState.startSec);
+      const eInp = document.getElementById('nle-f-end');
+      if (eInp && document.activeElement !== eInp && !tlState.draggingMode) eInp.value = fmtTimecode(tlState.endSec);
       const etaEl = document.getElementById('nle-export-eta');
       if (etaEl) {
         etaEl.textContent = liveExportStatus || `Sẵn sàng xuất · Ước tính xử lý ~${Math.max(5, Math.round(clipDur * 0.28))} giây`;
       }
+    }
+    const nativeExport = exportSec.querySelector('[data-nle-export-action]');
+    const exportButton = exportSec.querySelector('#nle-primary-export-btn');
+    if (exportButton) {
+      exportButton.disabled = !nativeExport || nativeExport.disabled;
+      const reason = nativeExport?.getAttribute('aria-describedby');
+      if (reason) exportButton.setAttribute('aria-describedby', reason);
+      else exportButton.removeAttribute('aria-describedby');
     }
   }
 
@@ -1198,10 +1080,7 @@
   // 4. CARD 4: 100% REAL-DATA INTERACTIVE TIMELINE CANVAS (ZERO HARDCODING!)
   // ============================================================================
   function getEffectiveTotalDuration() {
-    const maxSubTime = tlState.subsModel.length > 0
-      ? Math.max(...tlState.subsModel.map(s => s.time)) + 8
-      : 0;
-    return Math.max(20, tlState.totalDur || 0, tlState.endSec || 0, maxSubTime);
+    return Math.max(20, tlState.totalDur || 0, tlState.endSec || 0, tlState.subtitleEndSec);
   }
 
   function getTimelineViewport() {
@@ -1216,6 +1095,9 @@
     return { vStart, vEnd: vStart + visSpan, visSpan, total };
   }
 
+  let timelineListeners;
+  let timelineCanvas;
+
   function structureBottomTimelineCard(timelineSec) {
     timelineSec.setAttribute('data-nle-timeline-dock', '1');
 
@@ -1229,7 +1111,7 @@
       topRow.className = 'nle-timeline-toprow';
       topRow.innerHTML = `
         <span class="nle-timeline-title">Dòng thời gian & Cắt điệp khúc (Timeline)</span>
-        <div style="display:inline-flex;align-items:center;gap:6px">
+        <div class="nle-tl-actions-row">
           <button type="button" class="nle-tl-pill-btn" data-tl="suggest" title="AI tự chọn đoạn điệp khúc cao trào">${SVG.bolt}<span>Điệp khúc gợi ý</span></button>
           <button type="button" class="nle-tl-pill-btn" data-tl="src" title="Đổi nguồn nhạc / bản thu khác">${SVG.musicSrc}<span>Nguồn nhạc</span></button>
           <button type="button" class="nle-hdr-sq-btn" data-tl="zout" title="Thu nhỏ toàn bài">−</button>
@@ -1241,7 +1123,8 @@
         if (!b) return;
         const tlBtns = [...timelineSec.querySelectorAll('button')].filter(x => !x.closest('.nle-timeline-toprow'));
         if (b.dataset.tl === 'suggest') {
-          tlBtns.find(x => /goi_y|ai_chon/.test(normAscii(x.textContent)))?.click();
+          if (window.__nleSmartChorusSuggest) window.__nleSmartChorusSuggest(tlState.peaks);
+          else tlBtns.find(x => /goi_y|ai_chon/.test(normAscii(x.textContent)))?.click();
         } else if (b.dataset.tl === 'src') {
           tlBtns.find(x => /nguon_nhac|ban_thu/.test(normAscii(x.textContent)))?.click();
         } else if (b.dataset.tl === 'zin') {
@@ -1261,6 +1144,10 @@
       cv = document.createElement('canvas');
       cv.id = 'nle-timeline-canvas';
       timelineSec.appendChild(cv);
+      timelineListeners?.abort();
+      timelineListeners = new AbortController();
+      timelineCanvas = cv;
+      const { signal } = timelineListeners;
 
       const xToSec = clientX => {
         const rect = cv.getBoundingClientRect();
@@ -1308,13 +1195,13 @@
         if (tlState.draggingMode === 'scrub') {
           const s = xToSec(ev.clientX);
           tlState.playheadSec = s;
-          const aud = getActiveAudio();
-          if (aud) { try { aud.currentTime = s; } catch {} }
+          window.__nleSeekSeconds?.(s);
           drawInteractiveTimeline();
         }
       });
 
       window.addEventListener('mousemove', ev => {
+        if (!cv.isConnected) return;
         if (!tlState.draggingMode) {
           const rect = cv.getBoundingClientRect();
           if (ev.clientY >= rect.top + 22 && ev.clientY <= rect.bottom - 30) {
@@ -1348,19 +1235,23 @@
         } else if (tlState.draggingMode === 'scrub') {
           const s = xToSec(ev.clientX);
           tlState.playheadSec = s;
-          const aud = getActiveAudio();
-          if (aud) { try { aud.currentTime = s; } catch {} }
+          window.__nleSeekSeconds?.(s);
         }
-        drawInteractiveTimeline();
-      });
+        scheduleTimelineDraw();
+      }, { signal });
 
       window.addEventListener('mouseup', () => {
+        if (!cv.isConnected) return;
         if (tlState.draggingMode) {
           const wasRangeEdit = (tlState.draggingMode === 'left' || tlState.draggingMode === 'right' || tlState.draggingMode === 'window');
           tlState.draggingMode = '';
-          if (wasRangeEdit) pushChorusRangeToNative(timelineSec, tlState.startSec, tlState.endSec);
+          if (wasRangeEdit) {
+            pushChorusRangeToNative(timelineSec, tlState.startSec, tlState.endSec);
+            tlState.playheadSec = tlState.startSec;
+            window.__nleSeekSeconds?.(tlState.startSec);
+          }
         }
-      });
+      }, { signal });
 
       cv.addEventListener('wheel', ev => {
         ev.preventDefault();
@@ -1390,6 +1281,16 @@
     ctx.closePath();
   }
 
+  let scheduledDraw = 0;
+  let previousDraw;
+  function scheduleTimelineDraw() {
+    if (scheduledDraw) return;
+    scheduledDraw = requestAnimationFrame(() => {
+      scheduledDraw = 0;
+      drawInteractiveTimeline();
+    });
+  }
+
   function drawInteractiveTimeline() {
     const cv = document.getElementById('nle-timeline-canvas');
     if (!cv) return;
@@ -1399,6 +1300,13 @@
     const dpr = window.devicePixelRatio || 1;
     const W = Math.round(rect.width);
     const H = Math.round(rect.height);
+    const viewport = getTimelineViewport();
+    const playheadX = Math.round(((tlState.playheadSec - viewport.vStart) / viewport.visSpan) * W);
+    const frame = [cv, W, H, dpr, viewport.vStart, viewport.visSpan, viewport.total, tlState.startSec,
+      tlState.endSec, tlState.peaks, tlState.peaksDecoding, tlState.subsModel, playheadX];
+    if (previousDraw && frame.every((value, index) => value === previousDraw[index])) return;
+    previousDraw = frame;
+
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
       cv.width = Math.round(W * dpr);
       cv.height = Math.round(H * dpr);
@@ -1424,7 +1332,7 @@
     ctx.fillRect(0, rulerH - 1, W, 1);
     ctx.fillRect(0, H - subTrackH, W, 1);
 
-    const { vStart, vEnd, visSpan, total } = getTimelineViewport();
+    const { vStart, vEnd, visSpan, total } = viewport;
     const secToX = s => ((s - vStart) / visSpan) * W;
 
     // 1. Time Ruler (`0:00`, `0:15`, `0:30`... dynamically scaled to song duration)
@@ -1523,55 +1431,59 @@
       drawGripHandle(xSel1);
     }
 
-    // 4. 100% REAL Subtitle Clip Blocks at Their Exact Song Timestamps (ZERO hardcoded fallback!)
     tlState.hitBlocks = [];
     const subs = tlState.subsModel || [];
     const subY = H - subTrackH + 4;
     const subH = subTrackH - 8;
-    ctx.font = '500 11.2px Inter, "Segoe UI", sans-serif';
+    ctx.font = '500 10.6px Inter, "Segoe UI", sans-serif';
+    ctx.textBaseline = 'middle';
 
     if (subs.length > 0) {
-      subs.forEach((item, idx) => {
+      for (let idx = 0; idx < subs.length; idx++) {
+        const item = subs[idx];
         const t0 = item.time;
-        const nextTime = idx + 1 < subs.length ? subs[idx + 1].time : Math.min(total, t0 + 3.8);
-        const t1 = Math.max(t0 + 0.6, Math.min(nextTime, t0 + 9.0));
-        if (t1 < vStart || t0 > vEnd) return;
+        let nextTime = Math.min(total, t0 + 4.2);
+        for (let k = idx + 1; k < subs.length; k++) {
+          if (subs[k].time > t0 + 0.06) { nextTime = subs[k].time; break; }
+        }
+        const t1 = Math.max(t0 + 0.22, Math.min(nextTime - 0.02, t0 + 9.5));
+        if (t1 < vStart || t0 > vEnd) continue;
 
-        const bx0 = Math.max(0, secToX(t0) + 1);
-        const bx1 = Math.min(W, secToX(t1) - 1.5);
+        const bx0 = Math.max(0, Math.round(secToX(t0)));
+        const bx1 = Math.min(W, Math.max(bx0 + 4, Math.round(secToX(t1)) - 1));
         const bw = bx1 - bx0;
-        if (bw < 6) return;
+        if (bw < 2) continue;
 
         const inChorus = !hasChorus || (t1 > selStart && t0 < selEnd);
-        const isActive = Boolean(item.row && item.row.classList.contains('is-playing-line'));
+        const isActive = Boolean(item.row?.classList.contains('is-playing-line')) || (tlState.playheadSec >= t0 - 0.05 && tlState.playheadSec < nextTime - 0.02);
 
         ctx.save();
-        ctx.globalAlpha = inChorus ? 1.0 : 0.42;
-        roundRectPath(ctx, bx0, subY, bw, subH, 4);
-        ctx.fillStyle = isActive ? '#293347' : '#202229';
+        ctx.globalAlpha = inChorus ? 1.0 : 0.46;
+        roundRectPath(ctx, bx0, subY, bw, subH, Math.min(4, bw * 0.4));
+        ctx.fillStyle = isActive ? '#2b364d' : (inChorus ? '#22252e' : '#1a1c22');
         ctx.fill();
         ctx.lineWidth = 1;
-        ctx.strokeStyle = isActive ? '#60a5fa' : '#343743';
+        ctx.strokeStyle = isActive ? '#60a5fa' : (inChorus ? '#3c404f' : '#2c2e38');
         ctx.stroke();
 
-        if (bw >= 22) {
+        if (bw >= 9) {
+          const padX = bw >= 18 ? 4 : 2;
           ctx.beginPath();
-          ctx.rect(bx0 + 5, subY, Math.max(0, bw - 9), subH);
+          ctx.rect(bx0 + padX, subY, Math.max(0, bw - padX * 2 + 1), subH);
           ctx.clip();
           ctx.fillStyle = isActive ? '#ffffff' : '#e4e4e7';
-          ctx.fillText(item.text || `Câu ${idx + 1}`, bx0 + 6, subY + subH * 0.5 + 0.5);
+          ctx.fillText(item.text || `Câu ${idx + 1}`, bx0 + padX, subY + subH * 0.5 + 0.5);
         }
         ctx.restore();
-
-        tlState.hitBlocks.push({ x0: bx0, x1: bx1, item });
-      });
+        tlState.hitBlocks.push({ x0: bx0, x1: bx1, item, idx });
+      }
     } else {
-      ctx.fillStyle = '#6b7280';
-      ctx.fillText('Chưa có dòng phụ đề — Bấm "+ Thêm dòng" hoặc "Tự động khớp AI" để tạo mốc chữ', 14, subY + subH * 0.5);
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillText('Đang dò phụ đề hoặc chưa có mốc chữ — Bấm "🪄 Tự động khớp AI" để AI chép lời hoặc "+ Thêm dòng" để gõ lời', 14, subY + subH * 0.5);
     }
 
     // 5. Red Playhead (`#ef4444`)
-    const xp = Math.round(secToX(tlState.playheadSec));
+    const xp = playheadX;
     if (xp >= 0 && xp <= W) {
       ctx.fillStyle = '#ef4444';
       ctx.fillRect(xp - 1, 7, 2, H - 7);
@@ -1581,48 +1493,58 @@
     }
   }
 
-  function animationPlaybackLoop() {
+  let lastPlaybackUpdate = -Infinity;
+  let activeSubtitleRow;
+  function animationPlaybackLoop(now) {
+    requestAnimationFrame(animationPlaybackLoop);
+    if (timelineCanvas && !timelineCanvas.isConnected) {
+      timelineListeners?.abort();
+      timelineCanvas = null;
+      previousDraw = null;
+      activeSubtitleRow = null;
+      tlState.draggingMode = '';
+    }
+    if (now - lastPlaybackUpdate < 1000 / 30) return;
+    lastPlaybackUpdate = now;
     const st = window.__NLE_STATE__;
     if (st && st.step === 1) {
       const timelineSec = document.querySelector('main [data-nle-timeline-dock="1"]');
       const aud = getActiveAudio();
       if (aud) {
-        decodeRealAudioFromElement(aud);
+        decodeRealAudioFromElement(getFullTrackAudio() || aud);
         if (Number.isFinite(aud.duration) && aud.duration > 3) tlState.totalDur = aud.duration;
-        if (!tlState.draggingMode && (!aud.paused || aud.currentTime > 0)) {
-          tlState.playheadSec = aud.currentTime;
-          if (tlState.loopEnabled && !aud.paused && tlState.endSec > tlState.startSec + 1 && aud.currentTime >= tlState.endSec) {
-            try { aud.currentTime = tlState.startSec; } catch {}
-          }
+        if (tlState.loopEnabled && !aud.paused && tlState.endSec > tlState.startSec + 1 && aud.currentTime >= tlState.endSec) {
+          window.__nleSeekSeconds?.(tlState.startSec);
         }
-        const seekInp = document.getElementById('nle-preview-seek');
-        if (seekInp && document.activeElement !== seekInp) {
-          const denom = Math.max(1, getEffectiveTotalDuration());
-          seekInp.value = String(Math.round((tlState.playheadSec / denom) * 1000));
+      }
+      const clock = window.__nlePreviewClock?.();
+      if (clock && !tlState.draggingMode) {
+        if (Number.isFinite(clock.time)) tlState.playheadSec = clock.time;
+        const nextRow = clock.lineId ? tlState.subsModel.find(line => line.id === clock.lineId)?.row : null;
+        if (nextRow !== activeSubtitleRow) {
+          activeSubtitleRow?.classList.remove('is-playing-line');
+          nextRow?.classList.add('is-playing-line');
+          activeSubtitleRow = nextRow;
         }
-        if (!aud.paused && tlState.subsModel.length > 0) {
-          let activeIdx = -1;
-          for (let i = 0; i < tlState.subsModel.length; i++) {
-            if (tlState.playheadSec + 0.08 >= tlState.subsModel[i].time) activeIdx = i;
-          }
-          if (activeIdx >= 0) {
-            tlState.subsModel.forEach((m, idx) => {
-              if (m.row) m.row.classList.toggle('is-playing-line', idx === activeIdx);
-            });
-          }
-        }
+      }
+      const seekInp = document.getElementById('nle-preview-seek');
+      if (seekInp && document.activeElement !== seekInp) {
+        const denom = Math.max(1, getEffectiveTotalDuration());
+        seekInp.value = String(Math.round((tlState.playheadSec / denom) * 1000));
       }
 
       syncPlayPauseButtonUi(timelineSec);
 
       const effTotal = getEffectiveTotalDuration();
       const prevMeta = document.getElementById('nle-prev-meta');
-      if (prevMeta) prevMeta.textContent = `${st.prefs?.resolution || '1080x1920'} · ${fmtTimecode(tlState.playheadSec)}`;
+      const currentTime = fmtTimecode(tlState.playheadSec);
+      const label = `${st.prefs?.resolution || '1080x1920'} · ${currentTime}`;
+      if (prevMeta && prevMeta.textContent !== label) prevMeta.textContent = label;
       const trTc = document.getElementById('nle-tr-tc');
-      if (trTc) trTc.innerHTML = `${fmtTimecode(tlState.playheadSec)} <span class="is-total">/ ${fmtTimecode(effTotal)}</span>`;
+      const readout = `${currentTime} <span class="is-total">/ ${fmtTimecode(effTotal)}</span>`;
+      if (trTc && trTc.innerHTML !== readout) trTc.innerHTML = readout;
       drawInteractiveTimeline();
     }
-    requestAnimationFrame(animationPlaybackLoop);
   }
   requestAnimationFrame(animationPlaybackLoop);
 
@@ -1637,6 +1559,7 @@
     const { timelineSec, previewSec, subsSec, exportSec } = panes;
 
     tlState.subsModel = structureSubtitlesCard(subsSec, st);
+    tlState.subtitleEndSec = tlState.subsModel.reduce((end, line) => Math.max(end, line.time + 8), 0);
     readNativeChorusRange(timelineSec);
 
     const effTotal = getEffectiveTotalDuration();
@@ -1666,5 +1589,4 @@
     if (window.__NLE_STATE__?.step === 1) drawInteractiveTimeline();
   });
   window.__nleEnhanceStep2 = enhanceStep2Workspace;
-  setInterval(enhanceStep2Workspace, 220);
 })();

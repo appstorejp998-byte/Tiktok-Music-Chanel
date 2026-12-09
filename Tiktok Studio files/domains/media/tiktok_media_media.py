@@ -226,5 +226,33 @@ def recording_matches(entries, title, artist, end, duration, *, allow_music_vide
         if score >= 18:
             scored.append((score, -dur_diff, video_id))
 
+    if not scored and allow_music_video and base_titles:
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            vid = entry.get("id")
+            label = str(entry.get("title") or "")
+            raw_len = entry.get("duration")
+            has_len = isinstance(raw_len, (int, float)) and raw_len > 0
+            length = float(raw_len) if has_len else 0.0
+            if not isinstance(vid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or not label:
+                continue
+            if has_len and (length < max(15.0, float(end or 0)) or length > 900):
+                continue
+            if not _OFFICIAL_MV_RE.search(label):
+                continue
+            channel = _norm(entry.get("channel") or entry.get("uploader") or "")
+            if not (entry.get("_isrc") or channel in artist_channels or channel.replace(" ", "") in artist_channels):
+                continue
+            label_norm = _norm(label)
+            if any(bad in label_norm and bad not in requested_lower for bad in _UNWANTED_VARIANTS):
+                continue
+            label_key = _norm(clean_recording_title(label, artist))
+            raw_label_key = _norm(_SUFFIX_RE.sub("", label))
+            if label_key not in title_keys and raw_label_key not in title_keys:
+                continue
+            dur_diff = abs(length - duration) if duration and has_len else 30.0
+            if dur_diff <= 150:
+                scored.append((20, -dur_diff, vid))
     scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [vid for _, _, vid in scored]

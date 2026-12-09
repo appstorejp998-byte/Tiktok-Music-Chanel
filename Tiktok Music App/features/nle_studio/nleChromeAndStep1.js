@@ -1,6 +1,21 @@
 // Step 1 Single-Layer CTA + Icon-Only Built Checkmark + Clean Billboard Subtitle + Responsive (v54)
 (() => {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  // === REACT 19 DOM SHIELD (v66) ===
+  if (typeof Node !== 'undefined' && Node.prototype && !Node.prototype.__nleDomShieldV66) {
+    Node.prototype.__nleDomShieldV66 = true;
+    const _origRemove = Node.prototype.removeChild;
+    Node.prototype.removeChild = function (child) {
+      if (child && child.parentNode !== this) return child;
+      return _origRemove.apply(this, arguments);
+    };
+    const _origInsert = Node.prototype.insertBefore;
+    Node.prototype.insertBefore = function (newNode, refNode) {
+      if (refNode && refNode.parentNode !== this) return this.appendChild(newNode);
+      return _origInsert.apply(this, arguments);
+    };
+  }
+
 
   const SVG = {
     tiktokNote: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M16.5 3v11.2a3.8 3.8 0 1 1-3.1-3.73V7.2a7 7 0 1 0 5.9 6.92V8.8c1.15.82 2.54 1.3 4.05 1.3V7.3c-2.1 0-3.85-1.7-3.85-4.3h-3Z" fill="#25F4EE" transform="translate(-0.8,-0.6)"/><path d="M16.5 3v11.2a3.8 3.8 0 1 1-3.1-3.73V7.2a7 7 0 1 0 5.9 6.92V8.8c1.15.82 2.54 1.3 4.05 1.3V7.3c-2.1 0-3.85-1.7-3.85-4.3h-3Z" fill="#FE2C55" transform="translate(0.8,0.6)"/><path d="M16.5 3v11.2a3.8 3.8 0 1 1-3.1-3.73V7.2a7 7 0 1 0 5.9 6.92V8.8c1.15.82 2.54 1.3 4.05 1.3V7.3c-2.1 0-3.85-1.7-3.85-4.3h-3Z" fill="#FFFFFF"/></svg>',
@@ -29,7 +44,6 @@
   const state = (window.__NLE_STATE__ = window.__NLE_STATE__ || {
     step: 0,
     forceStep3: false,
-    showLegacyTools: false,
     market: 'VN',
     expandedChartKind: '',
     artworkMap: {},
@@ -120,8 +134,8 @@
 
   function findNativeHeader() {
     const cached = document.querySelector('[data-nle-native-header="1"]');
-    if (cached) return cached;
-    const direct = document.querySelector('header, .header, .topbar, .top-bar, .app-header');
+    if (cached && cached.isConnected) return cached;
+    const direct = document.querySelector('search.unified-header, header, .header, .topbar, .top-bar, .app-header');
     if (direct && direct.id !== 'nle-header-bar') {
       direct.setAttribute('data-nle-native-header', '1');
       return direct;
@@ -216,67 +230,6 @@
     if (ev.key === 'Escape') closeAllCustomSelects(null);
   });
 
-  function upgradeFormSelectsToCustom() {
-    for (const sel of document.querySelectorAll('#nle-spec-form select.nle-form-ctrl')) {
-      if (sel.dataset.nleCustomUpgraded === '1') continue;
-      sel.dataset.nleCustomUpgraded = '1';
-      sel.classList.add('nle-hidden');
-
-      const wrap = document.createElement('div');
-      wrap.className = 'nle-custom-select is-block';
-      const getSelectedLabel = () => sel.options[sel.selectedIndex]?.textContent || sel.value;
-
-      wrap.innerHTML = `
-        <button type="button" class="nle-select-trigger">
-          <span class="nle-sel-val">${escHtml(getSelectedLabel())}</span>
-          <span class="nle-sel-chevron">${SVG.chevron}</span>
-        </button>
-        <div class="nle-select-menu nle-hidden"></div>
-      `;
-      const trig = wrap.querySelector('.nle-select-trigger');
-      const menu = wrap.querySelector('.nle-select-menu');
-
-      const rebuildMenu = () => {
-        menu.innerHTML = [...sel.options].map(opt => {
-          const active = opt.value === sel.value;
-          return `
-            <button type="button" class="nle-select-opt ${active ? 'is-selected' : ''}" data-opt-val="${escHtml(opt.value)}">
-              <span class="nle-opt-left"><span>${escHtml(opt.textContent)}</span></span>
-              ${active ? `<span class="nle-opt-check">${SVG.check}</span>` : ''}
-            </button>
-          `;
-        }).join('');
-      };
-      rebuildMenu();
-
-      trig.addEventListener('click', ev => {
-        ev.stopPropagation();
-        const willOpen = !wrap.classList.contains('is-open');
-        closeAllCustomSelects(wrap);
-        if (willOpen) {
-          rebuildMenu();
-          wrap.classList.add('is-open');
-          menu.classList.remove('nle-hidden');
-        } else {
-          wrap.classList.remove('is-open');
-          menu.classList.add('nle-hidden');
-        }
-      });
-
-      menu.addEventListener('click', ev => {
-        const optBtn = ev.target.closest('.nle-select-opt');
-        if (!optBtn) return;
-        ev.stopPropagation();
-        sel.value = optBtn.dataset.optVal;
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-        wrap.querySelector('.nle-sel-val').textContent = getSelectedLabel();
-        closeAllCustomSelects(null);
-      });
-
-      sel.parentElement?.insertBefore(wrap, sel);
-    }
-  }
-
   function formatGpuText() {
     const w = window.innerWidth;
     if (w <= 920) return `GPU ${state.gpuUtil}%`;
@@ -298,6 +251,7 @@
           <span class="nle-brand-icon">${SVG.tiktokNote}</span>
           <span>Tiktok Music</span>
         </div>
+        <button type="button" class="nle-hdr-btn nle-nav-back" id="nle-nav-back" hidden>← Quay lại</button>
         <div class="nle-steps-group">
           <button type="button" class="nle-step-tab is-active" data-nle-goto="0">${SVG.check}<span>1. Tìm bài hát</span></button>
           <button type="button" class="nle-step-tab" data-nle-goto="1">${SVG.dot}<span>2. Chỉnh sửa video</span></button>
@@ -311,7 +265,7 @@
         </div>
         <form class="nle-search-form" id="nle-search-form">
           ${SVG.search}
-          <input type="search" id="nle-search-input" data-tour-search="1" placeholder="Tìm bài hát, ca sĩ hoặc dán đường dẫn..." />
+          <input type="search" spellcheck="false" autocomplete="off" id="nle-search-input" data-tour-search="1" placeholder="Tìm bài hát, ca sĩ hoặc dán đường dẫn..." />
         </form>
         <button type="button" class="nle-hdr-btn" id="nle-btn-openfile" title="Mở tệp nhạc từ máy tính">${SVG.folder}<span class="nle-btn-lbl-opt">Mở tệp nhạc</span></button>
         <button type="button" class="nle-hdr-btn help-guide-btn" id="nle-btn-tour" title="Hướng dẫn từng bước">${SVG.help}<span class="nle-btn-lbl-opt">Hướng dẫn</span></button>
@@ -324,6 +278,7 @@
         findHiddenFilterTab(document.querySelector('main'), 'tat_ca')?.click();
         switchNleStep(0);
       });
+      hb.querySelector('#nle-nav-back')?.addEventListener('click', () => switchNleStep(Math.max(0, state.step - 1)));
       for (const tab of hb.querySelectorAll('.nle-step-tab')) {
         tab.addEventListener('click', () => switchNleStep(Number(tab.dataset.nleGoto)));
       }
@@ -383,7 +338,7 @@
           const code = opt.dataset.marketOpt;
           state.market = code;
           closeAllCustomSelects(null);
-          const nativeSel = document.querySelector('main select');
+          const nativeSel = document.querySelector('.market-select select, main select');
           if (nativeSel) setReactSelectVal(nativeSel, code);
           sb.dataset.renderKey = '';
           renderSubbarContent();
@@ -416,7 +371,7 @@
           <span class="nle-sep">|</span>
           <span id="nle-fb-gpu">GPU: ${state.gpuUtil}%</span>
           <span class="nle-sep">|</span>
-          <span>100% Sẵn sàng</span>
+          <span id="nle-fb-live-msg">100% Sẵn sàng · v66</span>
         </div>
       `;
       fb.querySelector('#nle-fb-sync')?.addEventListener('click', () => triggerNativeButton('google_drive'));
@@ -429,7 +384,7 @@
     if (!sb) return;
     if (sb.querySelector('.nle-custom-select.is-open')) return;
 
-    const nativeSel = document.querySelector('main select');
+    const nativeSel = document.querySelector('.market-select select, main select');
     if (nativeSel && nativeSel.value && MARKETS.some(x => x.code === nativeSel.value)) {
       state.market = nativeSel.value;
     }
@@ -506,9 +461,9 @@
       return;
     }
     state.forceStep3 = false;
-    if (targetIdx === 0) triggerNativeButton('tim_bai', findNativeHeader());
-    else if (targetIdx === 1) triggerNativeButton('chinh_sua', findNativeHeader());
-    setTimeout(syncActiveStepAndWorkspace, 40);
+    const target = findNativeHeader()?.querySelector(`[data-workspace-goto="${targetIdx}"]`);
+    target?.click();
+    syncActiveStepAndWorkspace();
   }
 
   window.addEventListener('tiktok-tour-sync-stage', ev => {
@@ -665,30 +620,29 @@
       }
     }
 
-    // 1. SINGLE-LAYER CTA (`Chọn bài`) — Eliminates 100% of "Button inside Button"!
     const descendants = [...row.querySelectorAll('*')].filter(el => !SVG_TAGS.has(el.tagName));
-    const matchingCtaNodes = descendants.filter(el => isPickActionLabel(el.textContent));
-
-    let ctaEl = null;
-    if (matchingCtaNodes.length > 0) {
-      // Clear any duplicate `[data-nle-pick-btn]` on nested children first
-      for (const n of matchingCtaNodes) n.removeAttribute('data-nle-pick-btn');
-      // Prefer the outermost `<button>` among matching CTA nodes, or `matchingCtaNodes[0]`
-      ctaEl = matchingCtaNodes.find(n => n.tagName === 'BUTTON') || matchingCtaNodes[0];
-      ctaEl.setAttribute('data-nle-pick-btn', '1');
-
-      // Update text leaf safely without creating or leaving inner pill boxes
-      const deepestLeaf = [...matchingCtaNodes].reverse().find(el => el.children.length === 0);
-      if (deepestLeaf && (deepestLeaf.textContent || '').trim() !== 'Chọn bài') {
-        deepestLeaf.textContent = 'Chọn bài';
+    for (const el of descendants) {
+      if (el.children.length > 0 || el.classList.contains('row-right-meta')) {
+        el.removeAttribute('data-nle-pick-btn');
       }
+      if (el.classList.contains('row-right-meta')) el.setAttribute('data-nle-cta-wrap', '1');
+    }
+    const leafCtaNodes = descendants.filter(
+      el => el.children.length === 0 && !el.classList.contains('row-right-meta') && isPickActionLabel(el.textContent)
+    );
+    let ctaEl = null;
+    if (leafCtaNodes.length > 0) {
+      for (const n of leafCtaNodes) n.removeAttribute('data-nle-pick-btn');
+      ctaEl = leafCtaNodes[leafCtaNodes.length - 1];
+      ctaEl.setAttribute('data-nle-pick-btn', '1');
+      if ((ctaEl.textContent || '').trim() !== 'Chọn bài') ctaEl.textContent = 'Chọn bài';
     } else {
-      ctaEl = row.querySelector('[data-nle-pick-btn="1"]');
+      ctaEl = [...row.querySelectorAll('[data-nle-pick-btn="1"]')].find(el => el.children.length === 0) || null;
       if (!ctaEl) {
         ctaEl = document.createElement('span');
         ctaEl.setAttribute('data-nle-pick-btn', '1');
         ctaEl.textContent = 'Chọn bài';
-        row.appendChild(ctaEl);
+        (row.querySelector('.row-right-meta') || row).appendChild(ctaEl);
       }
     }
 
@@ -725,7 +679,7 @@
     if (isBuiltRow) {
       row.setAttribute('data-nle-is-built', '1');
       // Remove redundant `⚡ Mở ngay` on built rows so 3 items never crowd the row!
-      row.querySelector('.tt-ready-chip')?.remove();
+      row.querySelector('.tt-ready-chip')?.classList.add('nle-hidden');
     }
 
     // 3. Tag Rank (`#1`), `♪` Thumb, Metadata box, Title, and Artist
@@ -890,7 +844,7 @@
       while (cur && cur !== main && cur.parentElement) {
         const parent = cur.parentElement;
         for (const sib of parent.children) {
-          if (sib === cur || sib.contains(chartsGrid)) continue;
+          if (sib === cur || sib.contains(chartsGrid) || sib.tagName === 'DIALOG') continue;
           const hasSearchPicks = [...sib.querySelectorAll('*')].some(
             n => n.children.length === 0 && !SVG_TAGS.has(n.tagName) && isPickActionLabel(n.textContent)
           );
@@ -1063,26 +1017,21 @@
     const main = document.querySelector('main');
     if (!main) return;
 
-    const nh = findNativeHeader();
-    const activeNativeBtn = nh ? [...nh.querySelectorAll('button')].find(b => b.classList.contains('active')) : null;
-    const activeAscii = normAscii(activeNativeBtn?.textContent || '');
-    const hasPortraitCanvas = Boolean(main.querySelector('canvas:not(#nle-timeline-canvas):not(#nle-subtrack-canvas)'));
-
-    let idx = 0;
-    if (state.forceStep3 || window.__TT_TOUR_STAGE3__ || activeAscii.includes('xuat_video')) {
-      idx = 2;
-    } else if (hasPortraitCanvas || activeAscii.includes('chinh_sua')) {
-      idx = 1;
-    } else {
-      idx = 0;
-    }
-
-    const changed = state.step !== idx;
+    for (const dlg of main.querySelectorAll('dialog[data-nle-hide-legacy]')) dlg.removeAttribute('data-nle-hide-legacy');
+    const nativeStep = Number(main.dataset.workspaceStep ?? 0);
+    const idx = state.forceStep3 || window.__TT_TOUR_STAGE3__ ? 2 : nativeStep;
     state.step = idx;
     document.documentElement.setAttribute('data-nle-step', String(idx));
 
     const hb = document.getElementById('nle-header-bar');
     if (hb) {
+      const back = hb.querySelector('#nle-nav-back');
+      if (back) {
+        back.hidden = idx === 0;
+        const nativeBack = findNativeHeader()?.querySelector(`[data-workspace-goto="${idx - 1}"]`);
+        back.disabled = !nativeBack || nativeBack.disabled;
+        back.title = idx === 2 ? 'Về chỉnh sửa video' : 'Về tìm bài hát';
+      }
       for (const tab of hb.querySelectorAll('.nle-step-tab')) {
         tab.classList.toggle('is-active', Number(tab.dataset.nleGoto) === idx);
       }
@@ -1091,9 +1040,6 @@
 
     if (idx === 0) {
       enhanceLiveStep1Dom(main);
-    } else if (idx === 1) {
-      if (changed) setTimeout(() => window.__nleEnhanceStep2?.(), 30);
-      upgradeFormSelectsToCustom();
     } else if (idx === 2) {
       window.__nleRenderStep3Hub?.();
     }
@@ -1137,12 +1083,33 @@
     }
   }
 
+  function disableRedSpellcheckUnderlines() {
+    for (const el of document.querySelectorAll('input, textarea')) {
+      if (el.dataset.nleNoSpell !== '1') {
+        el.dataset.nleNoSpell = '1';
+        el.spellcheck = false;
+        el.setAttribute('spellcheck', 'false');
+      }
+    }
+  }
+  function syncLiveLoadingBanner() {
+    document.getElementById('nle-loading-toast')?.remove();
+    const rawMsg = (document.querySelector('main .status-bar .status')?.textContent || '').trim();
+    const fbMsg = document.getElementById('nle-fb-live-msg');
+    if (fbMsg) {
+      fbMsg.textContent = rawMsg ? (rawMsg.length > 70 ? rawMsg.slice(0, 67) + '...' : rawMsg) : '100% Sẵn sàng · v66';
+      fbMsg.classList.toggle('nle-live-busy-text', Boolean(rawMsg));
+    }
+  }
   function tick() {
     ensureNleShellChrome();
     syncActiveStepAndWorkspace();
+    disableRedSpellcheckUnderlines();
+    syncLiveLoadingBanner();
   }
 
   window.addEventListener('DOMContentLoaded', tick);
+  window.addEventListener('nle-workspace-changed', tick);
   setTimeout(tick, 40);
   setInterval(tick, 220);
   setTimeout(pollBackendStatus, 180);

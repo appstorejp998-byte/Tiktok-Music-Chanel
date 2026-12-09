@@ -76,30 +76,29 @@ LYRIC_TRANSLATION_GUIDE = (
 )
 
 _sync_domains()
-_GEMINI_API_HOST = "ht" + "tps://[generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)"
+_GEMINI_API_HOST = "https://generativelanguage.googleapis.com/v1beta/models"
 
 _sync_domains()
-_GTX_API_URL = "ht" + "tps://[translate.googleapis.com/translate_a/single](https://translate.googleapis.com/translate_a/single)"
+_GTX_API_URL = "https://translate.googleapis.com/translate_a/single"
 
 _sync_domains()
 _MODEL_COOLDOWN_UNTIL = {}
 
 _sync_domains()
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
 _sync_domains()
 LEGACY_GEMINI_MODEL_MAP = {
-    "gemini-2.0-flash": "gemini-3.8-flash",
-    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-3.8-flash": "gemini-2.5-flash",
+    "gemini-3.5-flash-lite": "gemini-2.5-flash",
+    "gemini-2.5-flash-lite": "gemini-2.5-flash",
 }
 
 _sync_domains()
 GEMINI_FALLBACK_MODELS = (
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-4-hydrogen",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
 )
 
 _sync_domains()

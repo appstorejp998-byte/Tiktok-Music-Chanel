@@ -91,13 +91,15 @@ function readNlePrefs() {
   };
   try {
     const p = getPrefsPath();
-    if (fs.existsSync(p)) return Object.assign(defaults, JSON.parse(fs.readFileSync(p, 'utf8')));
+    if (fs.existsSync(p)) Object.assign(defaults, JSON.parse(fs.readFileSync(p, 'utf8')));
   } catch {}
+  defaults.outputDir = global.__getTiktokOutputDir?.() || defaults.outputDir;
   return defaults;
 }
 
 function writeNlePrefs(patch) {
   const next = Object.assign(readNlePrefs(), patch || {});
+  if (Object.hasOwn(patch || {}, 'outputDir')) global.__setTiktokOutputDir?.(next.outputDir);
   try {
     fs.writeFileSync(getPrefsPath(), JSON.stringify(next, null, 2), 'utf8');
     const studioPrefs = path.resolve(__dirname, '..', '..', 'Tiktok Studio files', 'nle-export-prefs.json');

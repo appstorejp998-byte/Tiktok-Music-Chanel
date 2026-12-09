@@ -43,9 +43,86 @@ from tiktok_common import (NUMBER, TEXT, _REUP_TAG_RE, _fast_lookup, _strip_nois
 from tiktok_search import (SOUNDCLOUD_FORMAT, _QUERY_NOISE_WORDS, _catalog_canonical_hints, _extract_youtube_title_artist, _spotify_access_token, fetch_lrclib_lines, fetch_plain_lrclib_lyrics, fetch_youtube_description_lyrics, find_tracks, localized_track, music_search, parse_song_query, released_audio_query, relevant_music_tracks, run_youtube, search_results, search_variant, soundcloud_recording_url, soundcloud_results, spotify_link_candidates, spotify_recording_matches, spotify_soundcloud_candidates, spotify_tracks, spotify_youtube_candidates, tracks_from_romanized_query, youtube_recording_id, youtube_results, youtube_song_credit, youtube_track)
 from tiktok_translate import (DEFAULT_GEMINI_MODEL, GEMINI_FALLBACK_MODELS, LEGACY_GEMINI_MODEL_MAP, LYRIC_PRONOUNS, LYRIC_TRANSLATION_GUIDE, RESULT_SCHEMA, _GEMINI_API_HOST, _GTX_API_URL, _MODEL_COOLDOWN_UNTIL, _UNAVAILABLE_GEMINI_MODELS, _call_gemini_http_bounded, _extract_gemini_parsed_json, _extract_keyed_batch, _gemini_translate_batch, _gtx_translate_single_py, _is_pure_vocal_or_symbol, _prepare_gemini_body, clean_vietnamese_lyric, codex_data, gemini_json, gemini_translations, lyric_translation_context, nearby_lyrics, prompt, swap_segment_pronouns, translate_cues, translation_payload, valid_pronoun_swap)
 
+def _resolve_quick_youtube_id_for_captions(request: dict) -> str:
+    cur = str(request.get("youtubeId") or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", cur):
+        return cur
+    title = clean_recording_title(str(request.get("title") or ""), str(request.get("artist") or ""))
+    artist = str(request.get("artist") or "").split(",")[0].strip()
+    if not title:
+        return ""
+    exp_dur = float(request.get("duration") or 0) or None
+    data = fast_ytdlp_search(f"ytsearch6:{title} {artist} official audio", flat=True, timeout=5)
+    entries = [e for e in ((data or {}).get("entries") or []) if isinstance(e, dict)]
+    matched = recording_matches(entries, title, artist, 1, exp_dur, allow_music_video=True)
+    if matched:
+        return matched[0]
+    for ent in entries:
+        vid = str(ent.get("id") or "")
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) and normalized(title) in normalized(str(ent.get("title") or "")):
+            return vid
+    return ""
+
+def _align_plain_lyrics_fallback(plain_text: str, start: float, end: float, request: dict, is_vi: bool) -> dict | None:
+    raw_lines = [ln.strip() for ln in str(plain_text or "").splitlines() if ln.strip() and len(ln.strip()) >= 2]
+    if len(raw_lines) < 2:
+        return None
+    dur = float(request.get("duration") or 0) or max(end + 15.0, 120.0)
+    # Uoc luong moc ban dau cua cac cau hat tren toan bai, sau do loc doan [start, end] va can DSP giong hat that
+    total_n = len(raw_lines)
+    active_span = max(20.0, dur * 0.86)
+    lead_in = min(8.0, dur * 0.06)
+    step_t = active_span / max(1, total_n)
+    seeded = [{"time": round(lead_in + i * step_t, 2), "text": txt} for i, txt in enumerate(raw_lines)]
+    in_window = [r for r in seeded if start - 2.0 <= r["time"] <= end - 0.4]
+    if not in_window:
+        # Neu cua so ngan, lay nhom cau tuong ung theo ty le vi tri [start/dur .. end/dur]
+        i0 = max(0, min(total_n - 1, int((start / max(1.0, dur)) * total_n)))
+        i1 = max(i0 + 2, min(total_n, int(((end / max(1.0, dur)) * total_n) + 2)))
+        slice_txt = raw_lines[i0:i1]
+        w_step = max(1.2, (end - start - 0.6) / max(1, len(slice_txt)))
+        in_window = [{"time": round(start + 0.25 + k * w_step, 2), "text": t} for k, t in enumerate(slice_txt) if start + 0.25 + k * w_step < end - 0.3]
+    if not in_window:
+        return None
+
+    # Neu da co tep nhac cuc bo, dung vocal_sync_engine DSP can chinh xac vao nhip hat!
+    work_folder = Path(request["folder"]) if request.get("folder") else None
+    cand_audio = ""
+    for ap in (
+        request.get("audio"),
+        request.get("cachedAudio"),
+        str(work_folder / "timeline.wav") if work_folder else "",
+        str(work_folder / "recording") if work_folder else "",
+    ):
+        if ap and Path(str(ap)).is_file():
+            cand_audio = str(ap)
+            break
+    if cand_audio:
+        try:
+            from domains.align.vocal_sync_engine import align_lines_pure_vocal_dsp
+            aligned = align_lines_pure_vocal_dsp(cand_audio, in_window, start, end)
+            if isinstance(aligned, list) and aligned:
+                in_window = aligned
+        except Exception:
+            pass
+
+    rows = []
+    for i, r in enumerate(in_window):
+        t0 = max(start, float(r.get("time") or start))
+        t1 = float(in_window[i + 1]["time"]) if i + 1 < len(in_window) else min(end, t0 + 3.5)
+        if t1 > t0 + 0.15:
+            rows.append({"start": round(t0, 3), "end": round(min(end, t1), 3), "text": r["text"]})
+    if not rows:
+        return None
+    return caption_result(rows, start, end, "lrclib", "vi" if is_vi else "", fallback_vi=is_vi)
+
 def load_auto_captions(request, *, timed_only=False):
     start, end = recording_range(request, clamp=False)
-    is_vi_hint = bool(request.get("originalVietnamese")) or is_vietnamese_text(request.get("title", ""))
+    is_vi_hint = (
+        bool(request.get("originalVietnamese"))
+        or is_vietnamese_text(request.get("title", ""))
+        or is_vietnamese_text(request.get("artist", ""))
+    )
     if request.get("recordingLines"):
         cues = segment_cues({**request, "lines": request["recordingLines"], "playbackSpeed": 1},
                             allow_empty=True)
@@ -59,28 +136,36 @@ def load_auto_captions(request, *, timed_only=False):
             return result if timed_only else _inline_gpu_align_result(result, request)
 
     is_local_source = request.get("source") == "local" or (bool(request.get("audio")) and not request.get("youtubeId"))
-    has_video = bool(request.get("youtubeId") and not is_local_source)
+    resolved_vid = str(request.get("youtubeId") or "").strip()
+    if not is_local_source and not re.fullmatch(r"[A-Za-z0-9_-]{11}", resolved_vid) and request.get("title"):
+        resolved_vid = _resolve_quick_youtube_id_for_captions(request)
+        if resolved_vid:
+            request = {**request, "youtubeId": resolved_vid}
+    has_video = bool(resolved_vid and not is_local_source)
 
     if not is_local_source and request.get("title"):
-        try:
-            res_lrc = load_caption_segment(request, "lrclib", match_duration=True)
-            return res_lrc if timed_only else _inline_gpu_align_result(res_lrc, request)
-        except NoCaptionsError:
-            pass
+        for strict_dur in (True, False):
+            try:
+                res_lrc = load_caption_segment(request, "lrclib", match_duration=strict_dur)
+                if res_lrc and res_lrc.get("lines"):
+                    return res_lrc if timed_only else _inline_gpu_align_result(res_lrc, request)
+            except NoCaptionsError:
+                pass
 
     if has_video:
         try:
             res_yt = load_caption_segment(request, "youtube")
-            return res_yt if timed_only else _inline_gpu_align_result(res_yt, request)
+            if res_yt and res_yt.get("lines"):
+                return res_yt if timed_only else _inline_gpu_align_result(res_yt, request)
         except NoCaptionsError:
             pass
 
     extra_mv_desc = ""
-    if is_vi_hint and not is_local_source and request.get("title"):
+    if not is_local_source and request.get("title") and (is_vi_hint or not timed_only):
         with TemporaryDirectory() as mv_tmp:
             mv_rows, mv_lang, extra_mv_desc = _find_mv_manual_vietnamese_rows(request, Path(mv_tmp))
             if mv_rows:
-                res_mv = caption_result(mv_rows, start, end, "youtube", mv_lang)
+                res_mv = caption_result(mv_rows, start, end, "youtube", mv_lang or ("vi" if is_vi_hint else ""))
                 if res_mv["lines"]:
                     return res_mv if timed_only else _inline_gpu_align_result(res_mv, request)
 
@@ -90,9 +175,19 @@ def load_auto_captions(request, *, timed_only=False):
     _fb_l, _fb_s, lrc_plain = _search_lrclib_fallback(
         str(request.get("title") or ""), str(request.get("artist") or ""), float(request.get("duration") or 0)
     )
+    if _fb_l:
+        end_lim = float(request.get("duration") or 0) or (_fb_l[-1]["time"] + 5.0)
+        fb_rows = [
+            {"start": _fb_l[i]["time"], "end": (_fb_l[i + 1]["time"] if i + 1 < len(_fb_l) else end_lim), "text": _fb_l[i]["text"]}
+            for i in range(len(_fb_l)) if _fb_l[i].get("text")
+        ]
+        res_fb = caption_result(fb_rows, start, end, "lrclib", "vi" if is_vi_hint else "", fallback_vi=is_vi_hint)
+        if res_fb.get("lines"):
+            return _inline_gpu_align_result(res_fb, request)
+
     desc_lyrics = (
         lrc_plain
-        or (fetch_youtube_description_lyrics(request.get("youtubeId")) if has_video else "")
+        or (fetch_youtube_description_lyrics(resolved_vid) if has_video else "")
         or extra_mv_desc
     )
     valid_gem_key = _extract_valid_gemini_key(request.get("geminiKey", ""))
@@ -106,26 +201,37 @@ def load_auto_captions(request, *, timed_only=False):
     if has_video:
         try:
             res_auto_yt = load_caption_segment(req_enriched, "youtube_auto")
-            return _inline_gpu_align_result(res_auto_yt, req_enriched)
+            if res_auto_yt and res_auto_yt.get("lines"):
+                return _inline_gpu_align_result(res_auto_yt, req_enriched)
         except (NoCaptionsError, ValueError):
             pass
 
     try:
-        return load_caption_segment(req_enriched, "whisper")
+        res_w = load_caption_segment(req_enriched, "whisper")
+        if res_w and res_w.get("lines"):
+            return res_w
     except (ImportError, RuntimeError, TimeoutError, NoCaptionsError, ValueError):
         pass
 
     if valid_gem_key:
         try:
             res_gem = load_caption_segment(req_enriched, "audio")
-            return _inline_gpu_align_result(res_gem, req_enriched)
+            if res_gem and res_gem.get("lines"):
+                return _inline_gpu_align_result(res_gem, req_enriched)
         except (NoCaptionsError, ValueError):
             pass
         if has_video:
             try:
-                return load_caption_segment(req_enriched, "video")
+                res_vid = load_caption_segment(req_enriched, "video")
+                if res_vid and res_vid.get("lines"):
+                    return res_vid
             except (NoCaptionsError, ValueError):
                 pass
+
+    if desc_lyrics:
+        dsp_res = _align_plain_lyrics_fallback(desc_lyrics, start, end, req_enriched, is_vi_hint)
+        if dsp_res and dsp_res.get("lines"):
+            return dsp_res
 
     return {
         "lines": [],

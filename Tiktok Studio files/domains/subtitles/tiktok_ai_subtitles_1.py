@@ -157,29 +157,47 @@ def _find_mv_manual_vietnamese_rows(request: dict, folder: Path):
     artist = str(request.get("artist") or "").split(",")[0].strip()
     if not title:
         return [], "", ""
-    cur_vid = str(request.get("youtubeId") or "")
+    cur_vid = str(request.get("youtubeId") or "").strip()
     expected_dur = float(request.get("duration") or 0)
-    data = fast_ytdlp_search(f"ytsearch5:{title} {artist} official mv lyrics", flat=True, timeout=5)
-    entries = (data or {}).get("entries") or []
+
+    cand_vids = []
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", cur_vid):
+        cand_vids.append((cur_vid, expected_dur))
+
+    for q in (f"{title} {artist} official lyrics", f"{title} {artist} official mv"):
+        data = fast_ytdlp_search(f"ytsearch5:{q}", flat=True, timeout=5)
+        for ent in ((data or {}).get("entries") or [])[:4]:
+            if not isinstance(ent, dict):
+                continue
+            vid = str(ent.get("id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or any(v == vid for v, _ in cand_vids):
+                continue
+            ent_title = str(ent.get("title") or "")
+            if similarity(ent_title, title) < 0.48 and normalized(title) not in normalized(ent_title):
+                continue
+            cand_vids.append((vid, float(ent.get("duration") or 0)))
+        if len(cand_vids) >= 5:
+            break
+
     desc_fallback = ""
-    for ent in entries[:4]:
-        if not isinstance(ent, dict):
-            continue
-        vid = str(ent.get("id") or "")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or vid == cur_vid:
-            continue
-        if similarity(str(ent.get("title") or ""), title) < 0.55 and normalized(title) not in normalized(str(ent.get("title") or "")):
-            continue
-        ent_dur = float(ent.get("duration") or 0)
-        if expected_dur > 0 and ent_dur > 0 and abs(ent_dur - expected_dur) <= 6.5:
+    auto_fallback_rows = []
+    for vid, ent_dur in cand_vids[:5]:
+        dur_close = (expected_dur <= 0 or ent_dur <= 0 or abs(ent_dur - expected_dur) <= 18.0 or vid == cur_vid)
+        if dur_close:
             rows, lang = youtube_subtitle_rows(vid, folder, prefer_english=False, allow_auto=False)
-            if rows and (lang.lower().startswith("vi") or any(is_vietnamese_text(r.get("text", "")) for r in rows[:6])):
+            if rows and (lang.lower().startswith("vi") or any(is_vietnamese_text(r.get("text", "")) for r in rows[:8])):
                 return rows, "vi", ""
+            if not auto_fallback_rows:
+                a_rows, a_lang = youtube_subtitle_rows(vid, folder, prefer_english=False, allow_auto=True)
+                if a_rows and (a_lang.lower().startswith("vi") or any(is_vietnamese_text(r.get("text", "")) for r in a_rows[:8])):
+                    auto_fallback_rows = a_rows
         if not desc_fallback:
             try:
                 desc_fallback = fetch_youtube_description_lyrics(vid) or ""
             except Exception:
                 pass
+    if auto_fallback_rows:
+        return auto_fallback_rows, "vi", desc_fallback
     return [], "", desc_fallback
 
 def recognize_caption_rows(request, mode, folder):

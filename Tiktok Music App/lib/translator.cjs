@@ -106,10 +106,11 @@ handle('remove-gemini-key', () => {
   return buildKeySummary();
 });
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const LEGACY_GEMINI_MODELS = {
-  'gemini-2.0-flash': 'gemini-3.8-flash',
-  'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite'
+  'gemini-3.8-flash': 'gemini-2.5-flash',
+  'gemini-3.5-flash-lite': 'gemini-2.5-flash',
+  'gemini-2.5-flash-lite': 'gemini-2.5-flash'
 };
 const GEMINI_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$/;
 const geminiModelFile = () => path.join(app.getPath('userData'), 'gemini-model.txt');
@@ -185,7 +186,7 @@ const NATIVE_LYRIC_GUIDE = [
   'Trả về DUY NHẤT một đối tượng JSON chứa ĐẦY ĐỦ tất cả các khóa trong `translate_keys` (ví dụ {"L0": "...", "L1": "..."}), không để khóa nào rỗng.'
 ].join('\n');
 
-const NATIVE_UNAVAILABLE_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-pro']);
+const NATIVE_UNAVAILABLE_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-1.5-flash', 'gemini-1.5-pro']);
 const KEY_MODEL_COOLDOWN_UNTIL = new Map();
 const IN_FLIGHT_TRANSLATIONS = new Map();
 let cachedLiveModelsList = null;
@@ -667,12 +668,10 @@ async function callMultiKeyGeminiPool(geminiKeys, bodyBuilder, preferredModel, v
 
   const modelOrder = [...new Set([
     chosen,
-    'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
     'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3-flash-preview',
-    'gemini-4-hydrogen'
+    'gemini-2.5-pro',
+    'gemini-2.0-flash',
+    ...(liveModels || []).filter(m => /flash|pro/i.test(m))
   ])].filter(m => !NATIVE_UNAVAILABLE_MODELS.has(m) && (!liveSet || liveSet.has(m)));
 
   // Rotate starting Gemini key round-robin across clips so multiple keys share RPM load evenly!
@@ -691,7 +690,7 @@ async function callMultiKeyGeminiPool(geminiKeys, bodyBuilder, preferredModel, v
     }
   }
   const attempts = freshPairs.length > 0
-    ? freshPairs.slice(0, 4)
+    ? freshPairs.slice(0, Math.max(6, rotatedKeys.length * 3))
     : [{ apiKey: rotatedKeys[0], modelName: modelOrder[0] || 'gemini-3.8-flash' }];
 
   const parseAndValidate = rawText => {

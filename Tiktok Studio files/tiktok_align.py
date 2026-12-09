@@ -191,6 +191,40 @@ _sync_domains()
 def run_daemon_server(parent_pid: int = 0, default_ffmpeg: str = "ffmpeg") -> None:
     resolved_default_ff = _resolve_ffmpeg_bin(default_ffmpeg)
     token = secrets.token_hex(16)
+    manual_lock = threading.Lock()
+    manual_key = None
+    manual_result = None
+
+    def manual_alignment(payload, ffmpeg):
+        nonlocal manual_key, manual_result
+        key = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        with manual_lock:
+            if key == manual_key:
+                return manual_result or {"alignmentPending": True}
+            if manual_key is not None and manual_result is None:
+                return {"aligned": False, "reason": "Đang căn phụ đề cho đoạn khác. Hãy thử lại khi tác vụ đó kết thúc."}
+            manual_key, manual_result = key, None
+
+        def work():
+            nonlocal manual_result
+            try:
+                result = subprocess.run(
+                    [sys.executable, str(Path(__file__).resolve()), "--manual-align-worker", "--ffmpeg", ffmpeg],
+                    input=key, encoding="utf-8", capture_output=True, timeout=110,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if result.returncode != 0:
+                    raise RuntimeError("Không chạy được bộ căn lời trên CPU.")
+                output = json.loads(result.stdout)
+            except subprocess.TimeoutExpired:
+                output = {"aligned": False, "reason": "Căn lời quá thời gian. Hãy chọn đoạn ngắn hơn rồi thử lại."}
+            except (OSError, RuntimeError, ValueError) as exc:
+                output = {"aligned": False, "reason": str(exc)}
+            with manual_lock:
+                manual_result = output
+
+        threading.Thread(target=work, daemon=True).start()
+        return {"alignmentPending": True}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -220,7 +254,7 @@ def run_daemon_server(parent_pid: int = 0, default_ffmpeg: str = "ffmpeg") -> No
                 pl = req_data.get("payload") or {}
                 ff = _resolve_ffmpeg_bin(req_data.get("ffmpeg") or resolved_default_ff)
                 if act == "align":
-                    res = align_lyrics_to_audio(pl, ff)
+                    res = manual_alignment(pl, ff) if pl.get("forceTranscribe") else align_lyrics_to_audio(pl, ff)
                 elif act == "whisper_rows":
                     rows, lang = whisper_caption_rows(pl, ff, plain_lyrics=str(pl.get("plainLyrics") or ""))
                     res = {"rows": rows, "language": lang}
@@ -301,9 +335,21 @@ _sync_domains()
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--daemon", action="store_true")
+    ap.add_argument("--manual-align-worker", action="store_true")
     ap.add_argument("--parent-pid", type=int, default=0)
     ap.add_argument("--ffmpeg", type=str, default="ffmpeg")
     args = ap.parse_args()
     if args.daemon:
         run_daemon_server(parent_pid=args.parent_pid, default_ffmpeg=args.ffmpeg)
+    elif args.manual_align_worker:
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        from faster_whisper import WhisperModel
+        cached_models = _find_locally_cached_whisper_models(model_cache_dir())
+        model = cached_models[0] if cached_models else "small"
+        _MODEL_CACHE = WhisperModel(model, device="cpu", compute_type="int8",
+                                    cpu_threads=min(8, os.cpu_count() or 4),
+                                    download_root=str(model_cache_dir()), local_files_only=True)
+        _DEVICE_LABEL = "CPU int8"
+        result = align_lyrics_to_audio(payload, args.ffmpeg)
+        sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 

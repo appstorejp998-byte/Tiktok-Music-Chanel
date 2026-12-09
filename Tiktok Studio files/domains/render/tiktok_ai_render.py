@@ -74,10 +74,40 @@ def _validate_render_data(data):
 
 def create_video(data, folder, audio=None, audio_url="", gui=False, auto_audio=False, track=None,
                  prepared_audio=None, recording_id=None):
+    _custom_base = re.sub(r'\s*-\s*Tiktok\s*Music\s*$', "", str(data.get("outputBaseName") or "").strip(), flags=re.I).strip()
+    _raw_label = _custom_base if _custom_base else f"{data['title']} - {data['artist']}"
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", _raw_label).strip(" .")[:100] or "Tiktok Music"
+    output_dir = Path(os.environ["TIKTOK_OUTPUT_DIR"]) if os.environ.get("TIKTOK_OUTPUT_DIR") else (ROOT.parent / "Video Tiktok")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    index = 1
+    while True:
+        suffix = "" if index == 1 else f" ({index})"
+        output = output_dir / f"{name}{suffix} - Tiktok.mp4"
+        reservation = output.with_suffix(".lock")
+        try:
+            reservation.touch(exist_ok=False)
+        except FileExistsError:
+            index += 1
+            continue
+
+        try:
+            related = (output, output.with_name(f"{output.stem} - co nhac.mp4"),
+                       output.with_suffix(".txt"), output.with_suffix(".srt"))
+            if not any(os.path.lexists(file) for file in related):
+                return _render_video_files(data, folder, output, audio, audio_url, gui, auto_audio,
+                                           track, prepared_audio, recording_id)
+        finally:
+            reservation.unlink(missing_ok=True)
+        index += 1
+
+
+def _render_video_files(data, folder, output, audio, audio_url, gui, auto_audio,
+                        track, prepared_audio, recording_id):
+    output_dir = output.parent
     _validate_render_data(data)
     if data["error"]:
         raise ValueError(data["error"])
-    if not 0.5 <= data["duration"] or not (data["cues"] or prepared_audio):
+    if not 0.5 <= data["duration"] or not (data["cues"] or prepared_audio or data.get("allowEmptyCaptions")):
         raise ValueError("Thiếu lời có mốc hoặc thời lượng video không hợp lệ.")
     subtitle_mode = data.get("subtitleMode") or "bilingual"
     font_scale = data.get("fontScale") or "medium"
@@ -107,10 +137,6 @@ def create_video(data, folder, audio=None, audio_url="", gui=False, auto_audio=F
         path.write_text("\n\n".join(blocks), encoding="utf-8")
         files[field] = path
 
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", f"{data['title']} - {data['artist']}").strip(" .")[:100]
-    output_dir = Path(os.environ["TIKTOK_OUTPUT_DIR"]) if os.environ.get("TIKTOK_OUTPUT_DIR") else (ROOT.parent / "Video Tiktok")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output = output_dir / f"{name} - Tiktok.mp4"
     render_target = folder / "silent.mp4" if export_mode == "audio_only" else output
     render(SimpleNamespace(**files, title=data["title"], artist=data["artist"],
                            duration=data["duration"], audio=None, output=render_target, preview=None,
@@ -172,7 +198,12 @@ def create_video(data, folder, audio=None, audio_url="", gui=False, auto_audio=F
                     fade_len = min(1.0, max(0.05, data["duration"] / 2 - 0.01))
                     fade_out_start = max(0.0, data["duration"] - fade_len)
                     mux_args.extend(["-af", f"afade=t=in:st=0:d={fade_len:.3f},afade=t=out:st={fade_out_start:.3f}:d={fade_len:.3f}"])
-                mux_args.extend(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", staged])
+                try:
+                    from domains.render.nle_dark_backdrop import load_nle_export_prefs as _lp
+                    _mux_ab = str(_lp().get("audioBitrate") or "320k")
+                except Exception:
+                    _mux_ab = "320k"
+                mux_args.extend(["-c:a", "aac", "-b:a", _mux_ab, "-movflags", "+faststart", staged])
                 ffmpeg(*mux_args)
                 staged.replace(target)
             finally:

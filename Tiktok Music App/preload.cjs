@@ -61,7 +61,7 @@ contextBridge.exposeInMainWorld('tiktok', {
   exportCover: payload => ipcRenderer.invoke('export-cover', payload),
   loadDraft: name => ipcRenderer.invoke('load-draft', name),
   resumeDraft: name => ipcRenderer.invoke('resume-draft', name),
-  queueRecording: () => ipcRenderer.invoke('queue-recording'),
+  queueRecording: relink => ipcRenderer.invoke('queue-recording', relink),
   cancelTask: () => ipcRenderer.invoke('cancel-task'),
   geminiConfigured: () => ipcRenderer.invoke('gemini-configured'),
   saveGeminiKey: key => ipcRenderer.invoke('save-gemini-key', key),

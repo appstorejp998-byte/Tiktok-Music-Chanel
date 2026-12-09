@@ -185,7 +185,7 @@ def preview_segment(request):
     original_vietnamese = (
         (vietnamese_lines >= max(1, len(non_empty_lines) // 3))
         if non_empty_lines
-        else is_vietnamese_text(title)
+        else (is_vietnamese_text(title) or is_vietnamese_text(artist))
     )
     return {"title": title, "artist": artist, "start": start, "end": end,
             "duration": duration, "suggested": suggested, "lines": lines, "youtubeId": video_id,
@@ -212,13 +212,24 @@ def probe_audio(request):
     if audio_path.stat().st_size > MAX_AUDIO_FILE_BYTES:
         raise ValueError("Tệp nhạc vượt quá giới hạn 250 MB.")
     ffprobe = FFMPEG.with_name("ffprobe.exe")
-    executable = str(ffprobe if ffprobe.is_file() else (shutil.which("ffprobe") or "ffprobe"))
-    result = subprocess.run(
-        [executable, "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
-        capture_output=True, text=True, timeout=20, check=True,
-    )
-    duration = float(result.stdout.strip())
+    executable = str(ffprobe) if ffprobe.is_file() else shutil.which("ffprobe")
+    if executable:
+        result = subprocess.run(
+            [executable, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)],
+            capture_output=True, text=True, timeout=20, check=True,
+        )
+        duration = float(result.stdout.strip())
+    else:
+        result = subprocess.run(
+            [str(FFMPEG), "-hide_banner", "-nostdin", "-i", str(audio_path)],
+            capture_output=True, text=True, errors="replace", timeout=20,
+        )
+        match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+        if not match or not re.search(r"Stream #\S+.*\bAudio:", result.stderr):
+            raise ValueError("Không đọc được thời lượng tệp nhạc.")
+        hours, minutes, seconds = map(float, match.groups())
+        duration = hours * 3600 + minutes * 60 + seconds
     if duration <= 0 or duration > 86400:
         raise ValueError("Thời lượng tệp nhạc không hợp lệ.")
     return {"duration": round(duration, 3)}

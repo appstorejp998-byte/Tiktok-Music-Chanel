@@ -214,74 +214,95 @@ def _extract_gemini_parsed_json(result):
             return json.loads(m.group(1))
         raise
 
+def _discover_live_gemini_models_py(api_key: str) -> list[str]:
+    try:
+        req = Request(f"{_GEMINI_API_HOST}?pageSize=100", headers={"User-Agent": "Mozilla/5.0"})
+        req.add_unredirected_header("x-goog-api-key", api_key)
+        with urlopen(req, timeout=6) as resp:
+            data = json.load(resp)
+        out = []
+        for m in (data.get("models") or []):
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            mid = str(m.get("name") or "").replace("models/", "")
+            if mid.startswith("gemini-") and not re.search(r"embedding|imagen|veo|aqa|tts|robotics", mid, re.I):
+                out.append(mid)
+        # Uu tien flash / pro moi nhat
+        out.sort(key=lambda x: (0 if "2.5-flash" in x and "lite" not in x else (1 if "2.5-pro" in x else (2 if "flash" in x else 3))))
+        return out
+    except Exception:
+        return []
+
 def gemini_json(key, body, model=None):
     import time
+    keys = [k.strip() for k in re.split(r"[\s,;]+", str(key or "")) if k.strip().startswith("AIza") and len(k.strip()) >= 20]
+    if not keys:
+        raise ValueError("Chưa có khóa Gemini API hợp lệ (AIza...).")
+
     now = time.time()
     raw_chosen = (model or os.environ.get("TIKTOK_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
     chosen = LEGACY_GEMINI_MODEL_MAP.get(raw_chosen.lower(), raw_chosen)
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,79}", chosen):
-        chosen = DEFAULT_GEMINI_MODEL
-    pool = [m for m in dict.fromkeys([chosen, *GEMINI_FALLBACK_MODELS]) if m not in _UNAVAILABLE_GEMINI_MODELS]
-    fresh = [m for m in pool if _MODEL_COOLDOWN_UNTIL.get(m, 0) <= now]
-    candidates = (fresh[:3] if fresh else ([min(pool, key=lambda m: _MODEL_COOLDOWN_UNTIL.get(m, 0))] if pool else [DEFAULT_GEMINI_MODEL]))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,79}", chosen) or chosen in ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"):
+        chosen = "gemini-2.5-flash"
+
+    base_models = [m for m in dict.fromkeys([chosen, "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", *GEMINI_FALLBACK_MODELS]) if m not in _UNAVAILABLE_GEMINI_MODELS]
+    if not base_models:
+        base_models = ["gemini-2.5-flash", "gemini-2.0-flash"]
 
     primary_err = None
     saw_429 = False
-    for idx, model_name in enumerate(candidates):
-        has_fallback = idx + 1 < len(candidates)
-        deadline = 15.0 if ("pro" in model_name.lower() or "hydrogen" in model_name.lower()) else 11.0
-        req_body = _prepare_gemini_body(body, model_name)
-        endpoint = f"{_GEMINI_API_HOST}/{model_name}:generateContent"
-        try:
-            result = _call_gemini_http_bounded(endpoint, key, req_body, deadline)
-            _MODEL_COOLDOWN_UNTIL.pop(model_name, None)
-            return _extract_gemini_parsed_json(result)
-        except HTTPError as error:
-            err_body = ""
+    discovered_added = False
+
+    for api_k in keys:
+        idx = 0
+        while idx < len(base_models):
+            model_name = base_models[idx]
+            idx += 1
+            if _MODEL_COOLDOWN_UNTIL.get(model_name, 0) > now and idx < len(base_models):
+                continue
+            deadline = 18.0 if "pro" in model_name.lower() else 13.0
+            req_body = _prepare_gemini_body(body, model_name)
+            endpoint = f"{_GEMINI_API_HOST}/{model_name}:generateContent"
             try:
-                err_body = error.read().decode("utf-8", errors="replace")[:600]
-            except Exception:
-                pass
-            if error.code == 401 or "API_KEY_INVALID" in err_body or "API key not valid" in err_body:
-                raise ValueError("Khóa Gemini API không hợp lệ. Hãy kiểm tra lại trong Cài đặt Gemini.") from None
-            if error.code == 404:
-                _UNAVAILABLE_GEMINI_MODELS.add(model_name)
-                if has_fallback:
-                    continue
-            if error.code == 429:
-                saw_429 = True
-                if re.search(r"limit:\s*0\b|billing|paid", err_body, re.I):
-                    _UNAVAILABLE_GEMINI_MODELS.add(model_name)
-                elif re.search(r"PerDay|RequestsPerDay", err_body, re.I):
-                    _MODEL_COOLDOWN_UNTIL[model_name] = time.time() + 1800
-                else:
-                    _MODEL_COOLDOWN_UNTIL[model_name] = time.time() + 25
-                if has_fallback:
-                    continue
-                raise ValueError("Gemini chạm hạn mức 429.") from None
-            if idx == 0:
-                primary_err = f"HTTP {error.code} ({model_name})"
-            if error.code == 400 and isinstance(req_body.get("generationConfig"), dict) and "thinkingConfig" in req_body["generationConfig"]:
-                stripped_cfg = {k: v for k, v in req_body["generationConfig"].items() if k != "thinkingConfig"}
+                result = _call_gemini_http_bounded(endpoint, api_k, req_body, deadline)
+                _MODEL_COOLDOWN_UNTIL.pop(model_name, None)
+                return _extract_gemini_parsed_json(result)
+            except HTTPError as error:
+                err_body = ""
                 try:
-                    result = _call_gemini_http_bounded(endpoint, key, {**req_body, "generationConfig": stripped_cfg}, deadline)
-                    return _extract_gemini_parsed_json(result)
+                    err_body = error.read().decode("utf-8", errors="replace")[:600]
                 except Exception:
                     pass
-            if has_fallback:
+                if error.code == 404:
+                    _UNAVAILABLE_GEMINI_MODELS.add(model_name)
+                    if not discovered_added:
+                        discovered_added = True
+                        for dm in _discover_live_gemini_models_py(api_k):
+                            if dm not in base_models and dm not in _UNAVAILABLE_GEMINI_MODELS:
+                                base_models.append(dm)
+                    continue
+                if error.code == 429:
+                    saw_429 = True
+                    _MODEL_COOLDOWN_UNTIL[model_name] = time.time() + 25
+                    continue
+                if error.code == 400 and isinstance(req_body.get("generationConfig"), dict):
+                    stripped_cfg = {k: v for k, v in req_body["generationConfig"].items() if k not in ("thinkingConfig", "responseSchema")}
+                    try:
+                        result = _call_gemini_http_bounded(endpoint, api_k, {**req_body, "generationConfig": stripped_cfg}, deadline)
+                        return _extract_gemini_parsed_json(result)
+                    except Exception:
+                        pass
+                if primary_err is None:
+                    primary_err = f"HTTP {error.code} ({model_name})"
                 continue
-            raise ValueError(f"Gemini trả lỗi {primary_err or error.code}.") from None
-        except Exception as exc:
-            if idx == 0:
-                primary_err = str(exc)
-            if has_fallback:
+            except Exception as exc:
+                if primary_err is None:
+                    primary_err = str(exc)
                 continue
-            if saw_429:
-                raise ValueError("Gemini chạm hạn mức 429.") from None
-            raise ValueError(f"Không nhận được kết quả từ Gemini ({primary_err}).") from None
 
     if saw_429:
-        raise ValueError("Gemini chạm hạn mức 429.")
+        raise ValueError("Gemini chạm hạn mức 429, hãy chờ vài giây rồi bấm lại.")
     raise ValueError(f"Chưa nhận được phản hồi từ Gemini ({primary_err}).")
 
 def translate_cues(context, cues, translations, folder, gemini_key=""):

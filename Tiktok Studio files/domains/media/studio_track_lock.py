@@ -215,6 +215,12 @@ def score_studio_audio_candidate(cand: dict, title: str = "", artist: str = "", 
 def rank_studio_audio_candidates(entries: list, title: str = "", artist: str = "", canonical_dur: float | None = None, raw_query: str = "") -> list:
     if not isinstance(entries, list) or len(entries) <= 1:
         return entries
+    try:
+        from domains.render.nle_dark_backdrop import load_nle_export_prefs as _lp_lock
+        if _lp_lock().get("studioLock") is False:
+            return entries
+    except Exception:
+        pass
     valid = [e for e in entries if isinstance(e, dict)]
     if len(valid) <= 1:
         return entries

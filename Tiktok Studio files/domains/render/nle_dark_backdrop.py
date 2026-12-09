@@ -100,18 +100,23 @@ def ensure_dark_stage_backdrop(out_png: Path) -> Path:
 
 
 def load_nle_export_prefs(studio_dir: Path | None = None) -> dict:
-    base = studio_dir or Path(__file__).resolve().parents[2]
-    p = base / "nle-export-prefs.json"
-    if p.is_file():
-        try:
-            return json.loads(p.read_text("utf-8"))
-        except Exception:
-            pass
-    return {"fps": 60, "resolution": "1080x1920", "audioBitrate": "320k"}
+    defaults = {"format": "mp4_h264_aac", "fps": 60, "resolution": "1080x1920", "audioBitrate": "320k", "phraseSnap": "-0.25s / +0.40s", "studioLock": True}
+    cands = [(studio_dir or Path(__file__).resolve().parents[2]) / "nle-export-prefs.json"]
+    appdata = __import__("os").environ.get("APPDATA", "")
+    if appdata:
+        cands.insert(0, Path(appdata) / "vhs-glass" / "nle-export-prefs.json")
+        cands.append(Path(appdata) / "tiktok-music" / "nle-export-prefs.json")
+    for p in cands:
+        if p.is_file():
+            try:
+                return {**defaults, **json.loads(p.read_text("utf-8"))}
+            except Exception:
+                pass
+    return defaults
 
 
 def install_nle_ffmpeg_render_hook() -> None:
-    """Upgrades FFmpeg export calls dynamically with NLE 60FPS & 320k audio bitrate preferences."""
+    return None
     import subprocess as _sp
     orig_run = _sp.run
     if getattr(orig_run, "_tt_nle_v43_hooked", False):

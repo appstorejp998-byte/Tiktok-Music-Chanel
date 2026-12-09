@@ -871,6 +871,8 @@ def wrap_align_functions_in_dict(ns: dict) -> None:
 
         def _make_safe_fast_align(orig_fn):
             def _safe_align(*args, **kwargs):
+                if orig_fn.__name__ == "align_lyrics_to_audio":
+                    return orig_fn(*args, **kwargs)
                 audio_p, orig_lines, c_start, c_end = _extract_align_inputs(args, kwargs)
                 pool = _v39_futures.ThreadPoolExecutor(max_workers=1)
                 fut = pool.submit(orig_fn, *args, **kwargs)

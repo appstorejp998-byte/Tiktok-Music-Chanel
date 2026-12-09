@@ -224,8 +224,10 @@ def export_segment(request):
     export_mode = request.get("exportMode") or "both"
     if export_mode not in ("both", "audio_only", "silent_only"):
         export_mode = "both"
-    cues = segment_cues(request, allow_empty=bool(
-        (video_id or request.get("recordingUrl")) and not request["lines"]))
+    allow_empty = not request["lines"] and bool(
+        request.get("allowEmptyCaptions") is True or video_id or request.get("recordingUrl")
+    )
+    cues = segment_cues(request, allow_empty=allow_empty)
     clip = Path(preview_audio(request)["path"]) if export_mode != "silent_only" else None
     with TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -239,6 +241,7 @@ def export_segment(request):
                            request.get("geminiKey", ""))
         data = {"title": request["title"], "artist": request["artist"], "source": request["source"],
                 "start": start, "end": end, "duration": duration, "error": "", "cues": cues,
+                "allowEmptyCaptions": allow_empty,
                 "originalVietnamese": original_vietnamese,
                 "subtitleMode": request.get("subtitleMode") or "bilingual",
                 "fontScale": request.get("fontScale") or "medium",
@@ -251,7 +254,7 @@ def export_segment(request):
                 "exportMode": export_mode,
                 "theme": request.get("theme") or "classic",
                 "backgroundImage": request.get("backgroundImage") or "",
-                "saveSrt": bool(request.get("saveSrt", False))}
+                "saveSrt": bool(request.get("saveSrt", False)), "outputBaseName": str(request.get("outputBaseName") or "").strip()}
         video, notes, with_audio, audio_error = create_video(
             data, folder, prepared_audio=clip,
             recording_id=request.get("youtubeId") if (clip and not request["audio"]) else None)

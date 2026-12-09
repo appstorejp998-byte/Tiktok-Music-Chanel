@@ -36,7 +36,7 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
     duration = float(request.get("duration") or 0)
     title = str(request.get("title") or "").strip()
     artist = str(request.get("artist") or "").strip()
-    force_transcribe = bool(request.get("forceTranscribe"))
+    manual_request = bool(request.get("forceTranscribe"))
 
     # Strip any poisoned hallucinated lines from earlier versions automatically!
     custom_lines = [
@@ -48,7 +48,9 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
         if isinstance(x, dict) and not (str(x.get("text") or "").strip() and is_hallucinated_text(str(x.get("text"))))
     ]
 
-    ref_pool = [l for l in (all_lines or custom_lines) if str(l.get("text") or "").strip()]
+    has_custom_lyrics = any(str(line.get("text") or "").strip() for line in custom_lines)
+    force_transcribe = manual_request and not has_custom_lyrics
+    ref_pool = [line for line in (custom_lines if has_custom_lyrics else all_lines) if str(line.get("text") or "").strip()]
     nearby_texts = [
         str(l["text"]).strip()
         for l in ref_pool
@@ -70,7 +72,7 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
     strong_match = match_count >= 2 or (match_count == 1 and anchors and anchors[0][1] >= 1.1)
 
     # STAGE 2 (MV Intro Fallback): Only if all_lines exist and tight window didn't match (e.g. +16s MV intro)
-    if not strong_match and all_lines and not force_transcribe:
+    if not strong_match and ref_pool and not force_transcribe:
         wide_pad = 18.0
         w_s = max(0.0, start - wide_pad)
         w_e = min(duration if duration > end else (end + wide_pad), end + wide_pad)
@@ -113,7 +115,7 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
                 "lines": updated,
             }
 
-        source_lines = all_lines if all_lines else custom_lines
+        source_lines = custom_lines if has_custom_lyrics else all_lines
         existing_trans = {
             norm_token(str(item.get("text") or "")): (item.get("translation") or "", bool(item.get("manualTranslation")))
             for item in custom_lines
@@ -133,10 +135,11 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
             prev_t = shifted_t
             tr, manual_tr = existing_trans.get(norm_token(txt), ("", False))
             shifted_all.append({
+                **item,
                 "time": shifted_t,
                 "text": txt,
-                "translation": tr,
-                "manualTranslation": manual_tr,
+                "translation": item.get("translation") or tr,
+                "manualTranslation": bool(item.get("manualTranslation") or manual_tr),
             })
 
         in_clip = [

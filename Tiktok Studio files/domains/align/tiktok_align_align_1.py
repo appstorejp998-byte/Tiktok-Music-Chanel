@@ -56,15 +56,10 @@ def _find_locally_cached_whisper_models(cache_root: Path) -> list[str]:
     found = []
     if not cache_root.is_dir():
         return found
-    for sub in cache_root.iterdir():
-        if not sub.is_dir():
-            continue
-        if any(sub.rglob("model.bin")):
-            low = sub.name.lower()
-            for name in ("turbo", "large-v3-turbo", "medium", "small", "base"):
-                if low.endswith("--" + name) or low == name or f"-{name}" in low:
-                    if name not in found:
-                        found.append(name)
+    for model_file in sorted(cache_root.rglob("model.bin")):
+        snapshot = model_file.parent
+        if (snapshot / "config.json").is_file():
+            found.append(str(snapshot))
     return found
 
 def transcribe_vocal_window(

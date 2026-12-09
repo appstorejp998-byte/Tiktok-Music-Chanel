@@ -205,9 +205,19 @@ def render(args):
         frame_at(args.preview).resize((270, 480), Image.Resampling.LANCZOS).save(args.output, format="PNG")
         return
 
+    try:
+        from domains.render.nle_dark_backdrop import load_nle_export_prefs as _load_nle_prefs
+        _nle_prefs = _load_nle_prefs()
+    except Exception:
+        _nle_prefs = {}
+    _eff_fps = 60 if int(_nle_prefs.get("fps") or FPS) >= 50 else 30
+    _pref_fmt = str(_nle_prefs.get("format") or "mp4_h264_aac")
+    _pref_res = str(_nle_prefs.get("resolution") or "1080x1920")
+    _pref_ab = str(_nle_prefs.get("audioBitrate") or "320k")
+
     base_arr = np.ascontiguousarray(np.asarray(base, dtype=np.uint8))
     base_view = memoryview(base_arr)
-    total_frames = round(args.duration * FPS)
+    total_frames = max(1, round(args.duration * _eff_fps))
 
     def iter_frame_bytes():
         cue_idx, num_cues = 0, len(caption_layers)
@@ -215,7 +225,7 @@ def render(args):
         work_view = memoryview(work_arr) if progress else None
         active_cue_idx, last_span = -1, -1
         for frame_index in range(total_frames):
-            time = frame_index / FPS
+            time = frame_index / _eff_fps
             while cue_idx < num_cues and caption_layers[cue_idx][1] <= time:
                 cue_idx += 1
             if cue_idx < num_cues and caption_layers[cue_idx][0] <= time < caption_layers[cue_idx][1]:
@@ -247,15 +257,32 @@ def render(args):
         ["-c:v", "h264_mf", "-b:v", "8M"],
         ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "8M", "-bufsize", "16M"],
     ]
-    preferred = getattr(render, "_cached_codec", None)
-    codec_attempts = ([preferred] + [c for c in all_codecs if c != preferred]) if preferred else all_codecs
+    if _pref_fmt == "mp4_h264_aac":
+        codec_attempts = [c for c in all_codecs if "libx264" in c] + [c for c in all_codecs if "libx264" not in c]
+    else:
+        preferred = getattr(render, "_cached_codec", None)
+        codec_attempts = ([preferred] + [c for c in all_codecs if c != preferred]) if preferred else all_codecs
+
+    def _customize_ff_cmd(cmd_list):
+        out_cmd = list(cmd_list)
+        for idx_c in range(len(out_cmd) - 1):
+            if out_cmd[idx_c] == "-framerate":
+                out_cmd[idx_c + 1] = str(_eff_fps)
+            elif out_cmd[idx_c] == "-b:a":
+                out_cmd[idx_c + 1] = _pref_ab
+        if _pref_res == "1440x2560" and "-pix_fmt" in out_cmd:
+            px_i = out_cmd.index("-pix_fmt")
+            out_cmd[px_i:px_i] = ["-vf", "scale=1440:2560:flags=lanczos"]
+        return out_cmd
+
     try:
         last_error = ""
         for codec_args in codec_attempts:
             staged.unlink(missing_ok=True)
-            ok, err = _run_ffmpeg_encode(_build_ffmpeg_command(codec_args, args.audio, args.duration, staged), iter_frame_bytes)
+            ok, err = _run_ffmpeg_encode(_customize_ff_cmd(_build_ffmpeg_command(codec_args, args.audio, args.duration, staged)), iter_frame_bytes)
             if ok:
-                render._cached_codec = codec_args
+                if _pref_fmt != "mp4_h264_aac":
+                    render._cached_codec = codec_args
                 staged.replace(args.output)
                 return
             last_error = err

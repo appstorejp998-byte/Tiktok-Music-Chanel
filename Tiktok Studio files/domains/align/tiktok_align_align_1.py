@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+from bisect import bisect_left, bisect_right
 from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -15,6 +16,7 @@ from tempfile import TemporaryDirectory, gettempdir
 import threading
 import time
 import types
+from typing import NamedTuple
 import unicodedata
 from urllib.request import Request, urlopen
 import wave
@@ -187,51 +189,129 @@ def transcribe_vocal_window(
         _WINDOW_TRANSCRIPT_CACHE[(media_id, round(win_start, 1), round(win_end, 1), bool(high_accuracy_text), forced_lang or "")] = (segments, words, lang)
     return segments, words, lang, device_label
 
-def _match_anchors(ref_pool: list[dict], segments: list[dict], words: list[dict], win_start: float, win_end: float, max_delta: float = 32.0):
-    anchors: list[tuple[float, float]] = []
-    candidate_refs = [
-        l for l in ref_pool
-        if (win_start - max_delta) <= float(l.get("time", 0)) <= (win_end + max_delta)
-    ]
-    is_cjk_song = any(bool(re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", str(l.get("text", "")))) for l in candidate_refs[:8])
+class LyricAnchor(NamedTuple):
+    line_index: int
+    original: float
+    start: float
+    end: float
+    confidence: float
+    lyric: str
 
-    for ref in candidate_refs:
-        r_time = float(ref.get("time", 0))
-        r_text = str(ref.get("text") or "").strip()
-        r_norm = norm_token(r_text)
-        r_toks = r_norm.split()
-        if len(r_norm) < 4:
-            continue
+    @property
+    def offset(self) -> float:
+        return self.start - self.original
 
-        best_sim = 0.0
-        best_delta = None
-        for seg in segments:
-            s_norm = seg["norm"]
-            if not s_norm:
+
+def _anchors_follow(left: LyricAnchor, right: LyricAnchor) -> bool:
+    gap = right.original - left.original
+    return (left.line_index < right.line_index and gap > 0
+            and left.start + 0.12 < right.start and left.end <= right.start + 0.2
+            and abs(right.offset - left.offset) <= min(6.0, 0.6 + gap * 0.35))
+
+
+def _best_anchor_chain(candidates: list[LyricAnchor]) -> list[LyricAnchor]:
+    if not candidates:
+        return []
+    scores = []
+    previous = []
+    for index, anchor in enumerate(candidates):
+        gain = anchor.confidence ** 2 - min(0.3, abs(anchor.offset) * 0.012)
+        score, predecessor = gain, -1
+        for prior_index in range(index):
+            prior = candidates[prior_index]
+            if not _anchors_follow(prior, anchor):
                 continue
-            cmp_a = r_norm.replace(" ", "") if is_cjk_song else r_norm
-            cmp_b = s_norm.replace(" ", "") if is_cjk_song else s_norm
-            sim = SequenceMatcher(None, cmp_a, cmp_b).ratio()
-            if sim > best_sim and abs(seg["start"] - r_time) <= max_delta:
-                best_sim = sim
-                best_delta = seg["start"] - r_time
+            proposal = scores[prior_index] + gain - abs(anchor.offset - prior.offset) * 0.035
+            if proposal > score:
+                score, predecessor = proposal, prior_index
+        scores.append(score)
+        previous.append(predecessor)
+    chain = []
+    index = max(range(len(scores)), key=scores.__getitem__)
+    while index != -1:
+        chain.append(candidates[index])
+        index = previous[index]
+    return chain[::-1]
 
-        if not is_cjk_song and len(r_toks) >= 2 and len(words) >= len(r_toks):
-            w_len = len(r_toks)
-            for idx in range(0, len(words) - w_len + 1):
-                w_start = words[idx]["start"]
-                if abs(w_start - r_time) > max_delta:
-                    continue
-                span_norm = " ".join(words[j]["norm"] for j in range(idx, idx + w_len))
-                sim = SequenceMatcher(None, r_norm, span_norm).ratio()
-                if sim > best_sim:
-                    best_sim = sim
-                    best_delta = w_start - r_time
 
-        if best_delta is not None and best_sim >= 0.62:
-            weight = best_sim * min(2.2, max(0.8, len(r_norm) / 14.0))
-            anchors.append((best_delta, weight))
-    return anchors
+def _match_anchors(ref_pool: list[dict], segments: list[dict], words: list[dict], win_start: float,
+                   win_end: float, max_delta: float = 32.0) -> list[LyricAnchor]:
+    word_starts = [word["start"] for word in words]
+    candidates = []
+    for line_index, ref in enumerate(sorted(ref_pool, key=lambda line: float(line["time"]))):
+        original = float(ref["time"])
+        lyric = norm_token(ref.get("text", ""))
+        if len(lyric) < 4 or not win_start - max_delta <= original <= win_end + max_delta:
+            continue
+        tokens = lyric.split()
+        is_cjk = bool(re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", lyric))
+        phrase = lyric.replace(" ", "") if is_cjk else lyric
+        fuzzy_floor = 0.8 if len(tokens) >= 4 or is_cjk else 0.91
+        line_candidates = {}
+
+        def add_candidate(onset, end, transcription):
+            heard = transcription.replace(" ", "") if is_cjk else transcription
+            if not heard or min(len(heard), len(phrase)) / max(len(heard), len(phrase)) < 0.68:
+                return
+            confidence = SequenceMatcher(None, phrase, heard).ratio()
+            if confidence >= fuzzy_floor:
+                bucket = round(onset * 10)
+                prior = line_candidates.get(bucket)
+                if prior is None or confidence > prior.confidence or (confidence == prior.confidence and end < prior.end):
+                    line_candidates[bucket] = LyricAnchor(line_index, original, onset, end, confidence, lyric)
+
+        for segment in segments:
+            if abs(segment["start"] - original) <= max_delta:
+                add_candidate(segment["start"], segment.get("end", segment["start"]), segment["norm"])
+
+        if not is_cjk and len(tokens) >= 2:
+            word_from = bisect_left(word_starts, original - max_delta)
+            word_to = bisect_right(word_starts, original + max_delta)
+            count = len(tokens)
+            lengths = (count - 1, count, count + 1) if count >= 5 else (count,)
+            for index in range(word_from, word_to):
+                for length in lengths:
+                    span = words[index:index + length]
+                    if len(span) == length:
+                        add_candidate(span[0]["start"], span[-1].get("end", span[-1]["start"]),
+                                      " ".join(word["norm"] for word in span))
+
+        candidates.extend(sorted(line_candidates.values(),
+                                 key=lambda anchor: (-anchor.confidence, abs(anchor.offset)))[:8])
+
+    chain = _best_anchor_chain(candidates)
+    chosen = {anchor.line_index: anchor for anchor in chain}
+    # An entire repeated passage may fit twice. Require the chosen passage to be clearly nearer
+    # or supported by more lyric evidence before using it to shift timestamps.
+    alternative = _best_anchor_chain([
+        anchor for anchor in candidates
+        if anchor.line_index in chosen
+        and abs(anchor.start - chosen[anchor.line_index].start) >= 0.65
+        and anchor.confidence >= chosen[anchor.line_index].confidence - 0.04
+    ])
+    if chain and len(alternative) >= max(2, len(chain) - 1):
+        picked = [chosen[anchor.line_index] for anchor in alternative]
+        picked_distance = sum(abs(anchor.offset) for anchor in picked)
+        alternative_distance = sum(abs(anchor.offset) for anchor in alternative)
+        if alternative_distance <= picked_distance + 1.2 * len(alternative):
+            return []
+
+    # Treat an individually ambiguous cue as missing when a second onset fits its neighbors
+    # just as well. Interpolation can safely cover it when both neighbor anchors are confirmed.
+    confirmed = []
+    for index, anchor in enumerate(chain):
+        left = chain[index - 1] if index else None
+        right = chain[index + 1] if index + 1 < len(chain) else None
+        if any(
+            other.line_index == anchor.line_index and abs(other.start - anchor.start) >= 0.65
+            and other.confidence >= anchor.confidence - 0.04
+            and abs(other.offset) <= abs(anchor.offset) + 1.2
+            and (not left or _anchors_follow(left, other)) and (not right or _anchors_follow(other, right))
+            for other in candidates
+        ):
+            continue
+        confirmed.append(anchor)
+    return confirmed
 
 
 

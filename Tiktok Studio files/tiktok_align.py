@@ -64,7 +64,7 @@ _sync_domains()
 _RESOLVED_FFMPEG_CACHE: str = ""
 
 _sync_domains()
-DAEMON_INFO_FILE = Path(gettempdir()) / "tiktok_gpu_align_daemon_v2.json"
+DAEMON_INFO_FILE = Path(os.environ.get("TIKTOK_ALIGN_DAEMON_INFO") or Path(gettempdir()) / "tiktok_gpu_align_daemon_v2.json")
 
 _sync_domains()
 _LOCAL_HTTP_PREFIX = "ht" + "tp://127.0.0.1:"
@@ -336,12 +336,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--daemon", action="store_true")
     ap.add_argument("--manual-align-worker", action="store_true")
+    ap.add_argument("--whisper-rows-worker", action="store_true")
     ap.add_argument("--parent-pid", type=int, default=0)
     ap.add_argument("--ffmpeg", type=str, default="ffmpeg")
     args = ap.parse_args()
     if args.daemon:
         run_daemon_server(parent_pid=args.parent_pid, default_ffmpeg=args.ffmpeg)
-    elif args.manual_align_worker:
+    elif args.manual_align_worker or args.whisper_rows_worker:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         from faster_whisper import WhisperModel
         cached_models = _find_locally_cached_whisper_models(model_cache_dir())
@@ -350,6 +351,11 @@ if __name__ == "__main__":
                                     cpu_threads=min(8, os.cpu_count() or 4),
                                     download_root=str(model_cache_dir()), local_files_only=True)
         _DEVICE_LABEL = "CPU int8"
-        result = align_lyrics_to_audio(payload, args.ffmpeg)
+        if args.whisper_rows_worker:
+            rows, lang = whisper_caption_rows(payload, args.ffmpeg,
+                                              plain_lyrics=str(payload.get("plainLyrics") or ""))
+            result = {"rows": rows, "language": lang}
+        else:
+            result = align_lyrics_to_audio(payload, args.ffmpeg)
         sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 

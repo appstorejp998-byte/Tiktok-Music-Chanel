@@ -1,6 +1,7 @@
+import { clipClock, toSongTime, toMediaTime, coversRange } from './lib/playback_clock.mjs';
 import './features/nle_studio/nleChromeAndStep1.js';
 import './features/nle_studio/nleStep2Editor.js';
-import './features/nle_studio/nleStep3ExportHub.js';
+import { ExportHub } from './features/nle_studio/ExportHub.jsx';
 import { useTourDemoSong } from './features/onboarding/useTourDemoSong.js';
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -84,6 +85,17 @@ function App() {
   const pasteTransDialog = useRef();
   const lastUntranslatedSigRef = useRef('');
   const [queue, setQueue] = useState([]);
+  const [completedExports, setCompletedExports] = useState([]);
+  const [activeExport, setActiveExport] = useState(null);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const pauseAfterExport = useRef(false);
+  const exportJob = useRef(null);
+
+  useEffect(() => api.onExportProgress?.(({ id, stage, percent }) => {
+    if (exportJob.current?.requestId !== id || !Number.isFinite(percent)) return;
+    setActiveExport(job => job?.requestId === id
+      ? { ...job, stage, percent: Math.max(job.percent, Math.min(99, Math.max(0, percent))) } : job);
+  }), []);
   const queueLoaded = useRef(false);
   const [postedMap, setPostedMap] = useState({});
   const [doneItems, setDoneItems] = useState([]);
@@ -102,9 +114,9 @@ function App() {
   const [libFilter, setLibFilter] = useState('all');
   const [recording, setRecording] = useState('');
   const [clip, setClip] = useState(null);
+  const [fullRecording, setFullRecording] = useState(null);
   const [cutPlaying, setCutPlaying] = useState(false);
   const [cutError, setCutError] = useState(false);
-  const [cutLoaded, setCutLoaded] = useState(false);
   const [position, setPosition] = useState(0);
   const [busy, setBusy] = useState(false);
   const showSuggestions = searchFocused && canSuggest && !composingQuery && !busy && typedSuggestions.length > 0;
@@ -117,9 +129,15 @@ function App() {
   const player = useRef();
   const fullPlayer = useRef();
   const activePlayer = useRef('clip');
+  const playPreparation = useRef(null);
+  const playWhenLoaded = useRef(null);
+  const failedFullPlayback = useRef(null);
+  const requestedSongTime = useRef(null);
+  const fullCutPlayback = useRef(false);
   const sweepBar = useRef();
   const heading = useRef();
   const pending = useRef(false);
+  const captionRequest = useRef(null);
   const searchRevision = useRef(0);
   const automaticRange = useRef(null);
   const rangeRevision = useRef(0);
@@ -128,7 +146,8 @@ function App() {
   const coveredAudioSpans = useRef([]);
   const lyricsEdited = useRef(false);
   const manualTimePinnedRef = useRef(false);
-  const gpuSyncInFlightRef = useRef(false);
+  const timingEditRevision = useRef(0);
+  const gpuSyncInFlightRef = useRef(null);
   const lineSeq = useRef(1);
   const nextLineId = () => 'l' + (lineSeq.current++);
   const captionsMatch = captions?.captionRange?.[0] === Number(start) &&
@@ -219,17 +238,23 @@ function App() {
 
   const actSeq = useRef(0);
 
-  function abortActiveWork() {
+  function abortActiveWork(keepCompleted = false) {
+    const captionPending = Boolean(captionRequest.current);
+    const alignmentPending = Boolean(gpuSyncInFlightRef.current);
+    captionRequest.current = null;
     actSeq.current++;
     rangeRevision.current++;
     searchRevision.current++;
-    if (pending.current || busy || captionTask || gpuSyncInFlightRef.current) {
-      api.cancelTask?.().catch(() => {});
+    if (keepCompleted || pending.current || busy || captionTask || alignmentPending) {
+      api.cancelTask?.(keepCompleted).catch(() => {});
     }
     pending.current = false;
-    gpuSyncInFlightRef.current = false;
-    gpuSyncRef.current = '';
-    setGpuSyncState({ key: '', status: 'idle', detail: '' });
+    gpuSyncInFlightRef.current = null;
+    if (!keepCompleted || alignmentPending) {
+      gpuSyncRef.current = '';
+      setGpuSyncState({ key: '', status: 'idle', detail: '' });
+    }
+    if (keepCompleted && captionPending) automaticRange.current = null;
     setBusy(false);
     setCaptionTask(false);
   }
@@ -269,9 +294,13 @@ function App() {
   function goToWorkspaceStep(next) {
     if (next === step && !libraryView) return;
     if (next === 0) {
-      abortActiveWork();
-      clearClip();
+      abortActiveWork(true);
+      playPreparation.current = null;
+      playWhenLoaded.current = null;
+      player.current?.pause();
       fullPlayer.current?.pause();
+      setCutPlaying(false);
+      setFullPlaying(false);
     } else if (captionTask) {
       abortActiveWork();
     }
@@ -307,36 +336,42 @@ function App() {
     if (!term || pending.current) return;
     setSearchFocused(false);
     setActiveSuggestion(-1);
-    const revision = searchRevision.current;
+    const revision = ++searchRevision.current;
     rememberQuery(term);
-    act('Đang tìm bài hát…', async () => {
-      setSpotifyRetry(null);
-      setSearchNotice('');
-      const found = await api.search(term).catch(error => {
-        if (revision === searchRevision.current) {
-          setSearchResults([]);
-          setLibraryView(false);
-          setStep(0);
-          throw error;
-        }
-        return null;
-      });
+    setSpotifyRetry(null);
+    setSearchNotice('');
+    setSearchSourceFilter('all');
+    setSearchResults([]);
+    navigate(0);
+    setStatus('Đang tìm bài hát…');
+    let quickResults = [];
+    const stopProgress = api.onSearchProgress?.(({ id, results }) => {
+      if (id !== revision || revision !== searchRevision.current || !results?.length) return;
+      quickResults = [...quickResults, ...results];
+      setSearchResults(quickResults);
+      setStatus('Đang tìm thêm từ các nguồn khác…');
+    });
+    api.search(term, revision).then(found => {
       if (revision !== searchRevision.current) return;
       const { results, unavailableSources, spotifyUnconfigured, spotifyUnmatched } = found;
-      const displayedResults = results.filter((song, index) => song.source !== 'spotify' ||
-        index === results.findIndex(other => other.source === 'spotify' && other.sourceUrl === song.sourceUrl));
+      const merged = new Map();
+      for (const song of [...results, ...quickResults]) {
+        const key = song.source === 'spotify' ? song.sourceUrl : (song.youtubeId || song.url);
+        if (!merged.has(song.source + ':' + key)) merged.set(song.source + ':' + key, song);
+      }
+      const displayedResults = [...merged.values()];
       setSearchResults(displayedResults);
-      setSearchSourceFilter(prev => (prev !== 'all' && displayedResults.length > 0 && !displayedResults.some(s => s.source === prev)) ? 'all' : prev);
       setSearchNotice([
         spotifyUnconfigured && 'Spotify chưa được cấu hình. Bạn vẫn có thể tìm trên SoundCloud và YouTube.',
-        spotifyUnmatched && 'Chưa tìm thấy bản thu SoundCloud hoặc YouTube khớp với bài Spotify này. Bạn có thể tìm lại.',
-        unavailableSources.length > 0 &&
-          'Không lấy được kết quả từ ' + unavailableSources.map(source => platformLabels[source]).join(', ') + '. Bạn có thể thử lại.'
+        spotifyUnmatched && 'Chưa tìm thấy bản thu khớp với bài Spotify này.',
+        unavailableSources.length > 0 && 'Chưa lấy được kết quả từ ' + unavailableSources.map(source => platformLabels[source]).join(', ') + '.'
       ].filter(Boolean).join(' '));
       setStatus(displayedResults.length ? displayedResults.length + ' kết quả' : 'Chưa tìm thấy bài phù hợp.');
-      setLibraryView(false);
-      setStep(0);
-    });
+    }).catch(error => {
+      if (revision !== searchRevision.current) return;
+      setStatus(quickResults.length ? 'Đã có kết quả. Chưa tải xong các nguồn còn lại.' :
+        (error?.message || 'Chưa tìm được bài hát.').replace(/^Error invoking remote method '[^']+': Error: /, ''));
+    }).finally(() => stopProgress?.());
   }
 
   function chooseSuggestion(song) {
@@ -402,11 +437,24 @@ function App() {
   }
 
   function select(song) {
-    if (song === track && clip) { navigate(1); return; }
+    searchRevision.current++;
+    const sourceId = song.sourceUrl || song.lookupUrl || song.url || song.youtubeId || song.catalogId;
+    const previousSourceId = track?.sourceUrl || track?.lookupUrl || track?.url || track?.youtubeId || track?.catalogId;
+    const sameTrack = track && song.source === track.source &&
+      (sourceId ? sourceId === previousSourceId :
+        !previousSourceId && song.chart?.source && song.chart.source === track.chart?.source &&
+        song.title === track.title && song.artist === track.artist);
+    if (segment && (song === track || sameTrack)) {
+      fullCutPlayback.current = false;
+      navigate(1);
+      return;
+    }
+    const openingRevision = rangeRevision.current;
     const spotify = song.lookupUrl || song.source === 'spotify';
     act(spotify ? 'Đang tìm và kiểm tra bản thu cho bài Spotify…' : 'Đang lấy lời và mốc thời gian…', async () => {
       setSpotifyRetry(null);
       const data = await api.segment(song).catch(error => {
+        if (openingRevision !== rangeRevision.current) return null;
         if (spotify) {
           const message = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
           setSpotifyRetry({ song, message });
@@ -415,7 +463,7 @@ function App() {
         }
         throw error;
       });
-      if (!data) return;
+      if (!data || openingRevision !== rangeRevision.current) return;
       player.current?.pause();
       clearClip();
       setSegment(null);
@@ -438,14 +486,17 @@ function App() {
       if (data.duration > 0) setFullDuration(data.duration);
       const first = data.savedPreview?.start ?? Math.round(data.start * 1000) / 1000;
       const last = data.savedPreview?.end ?? Math.round(data.end * 1000) / 1000;
+      if (data.savedPreview?.url) setClip(data.savedPreview);
       setStart(String(first));
       setEnd(String(last));
+      fullCutPlayback.current = false;
       navigate(1);
       setPlaying(null);
     });
   }
 
   function openLocalAudio() {
+    searchRevision.current++;
     act('Đang đọc thông tin tệp nhạc…', async () => {
       const picked = await api.openLocalAudio();
       if (!picked) { setStatus(''); return; }
@@ -466,14 +517,18 @@ function App() {
       setBackgroundImage('');
       setBackgroundPreviewUrl('');
       setRecording(picked.name);
+      setFullDuration(Number(seg.duration) || 0);
       setStart(String(seg.start));
       setEnd(String(seg.end));
       navigate(1);
     });
   }
 
-  function clearClip() { player.current?.pause(); setClip(null); setPosition(0); setCutPlaying(false); setCutError(false); setCutLoaded(false); }
+  function clearClip() { playPreparation.current = null; playWhenLoaded.current = null; requestedSongTime.current = null; player.current?.pause(); setClip(null); setPosition(0); setCutPlaying(false); setCutError(false); }
   function resetTimeline() {
+    fullPlayer.current?.pause();
+    setFullPlaying(false);
+    setFullRecording(null);
     activePlayer.current = 'clip';
     setFullPosition(null);
     setFullLyrics(null);
@@ -514,6 +569,7 @@ function App() {
         text: row.text ?? '',
         translation: tr,
         manualTranslation: manual,
+        timingPinned: row.timingPinned === true,
         ...(row.isUserAdded ? { isUserAdded: true } : {})
       };
     });
@@ -555,6 +611,8 @@ function App() {
 
     setLineUndo([]);
     rangeRevision.current++;
+    playPreparation.current = null;
+    playWhenLoaded.current = null;
     automaticRange.current = null;
     gpuSyncRef.current = '';
     setGpuSyncState({ key: '', status: 'idle', detail: '' });
@@ -590,7 +648,10 @@ function App() {
       ? segment.lines
       : ((Array.isArray(fullLyrics?.lines) && fullLyrics.lines.some(l => l?.text?.trim())) ? fullLyrics.lines : null);
 
-    if (nextValid && masterCatalog) {
+    const keepsEditedTimings = lyricsEdited.current && customLines.some((line, index, rows) =>
+      line.text?.trim() && shiftTime(line.time) < nLast &&
+      (rows[index + 1] ? shiftTime(rows[index + 1].time) : Infinity) > nFirst);
+    if (nextValid && masterCatalog && !keepsEditedTimings) {
       const prevStart = Number(start);
       const prevEnd = Number(end);
       const hasPrevOverlap = Number.isFinite(prevStart) && Number.isFinite(prevEnd) && prevEnd > prevStart &&
@@ -606,9 +667,9 @@ function App() {
           const t = Number(l.time) || 0;
           return t < prevStart - 0.35 || t > prevEnd - 0.1;
         });
-        mergedRows = hydrateLinesWithMemory([...kept, ...outside]).sort((a, b) => a.time - b.time);
+        mergedRows = hydrateLinesWithMemory([...kept, ...makeLines(outside, nextLineId)]).sort((a, b) => a.time - b.time);
       } else {
-        mergedRows = hydrateLinesWithMemory(masterCatalog).sort((a, b) => a.time - b.time);
+        mergedRows = hydrateLinesWithMemory(makeLines(masterCatalog, nextLineId)).sort((a, b) => a.time - b.time);
       }
 
       const origVi = captions?.originalVietnamese ?? Boolean(segment?.originalVietnamese ?? fullLyrics?.originalVietnamese);
@@ -636,7 +697,7 @@ function App() {
     }
 
     // ZERO-RELOAD FAST PATH 2: Trimming or adjusting within already-transcribed audio span
-    if (nextValid && isSpanCovered(nFirst, nLast) && customLines.some(l => l.text?.trim())) {
+    if (nextValid && (keepsEditedTimings || isSpanCovered(nFirst, nLast)) && customLines.some(l => l.text?.trim())) {
       const hydrated = hydrateLinesWithMemory(customLines);
       const origVi = captions?.originalVietnamese ?? Boolean(segment?.originalVietnamese);
       const inNewRange = hydrated.filter((line, idx, arr) =>
@@ -660,11 +721,6 @@ function App() {
     }
 
     if (captions || manualRange) lyricsEdited.current = Boolean(saved);
-  }
-
-  function useSuggestedRange() {
-    setManualRange(false);
-    changeRange(String(segment.start), String(Math.min(segment.end, fullDuration || Infinity)));
   }
 
   function commitManualRange(first, last) {
@@ -723,14 +779,24 @@ function App() {
   }
 
   const shiftTime = time => Math.max(0, Math.round((time + lyricOffset) * 1000) / 1000);
-  const toPayloadLines = (lines = customLines) => lines.map(item => ({
-    time: shiftTime(item.time),
-    text: item.text,
-    translation: item.translation,
-    manualTranslation: item.manualTranslation
-  }));
+  const toPayloadLines = (lines = customLines) => {
+    const payload = [];
+    for (const item of lines) {
+      const row = {
+        time: shiftTime(item.time),
+        text: item.text,
+        translation: item.translation,
+        manualTranslation: item.manualTranslation
+      };
+      // Offset can move several earlier cue events to zero. Only the last one is still in effect.
+      if (row.time === 0 && payload.at(-1)?.time === 0) payload[payload.length - 1] = row;
+      else payload.push(row);
+    }
+    return payload;
+  };
 
   function editLine(id, field, value) {
+    if (field === 'text') timingEditRevision.current++;
     lyricsEdited.current = true;
     setCustomLines(previous => previous.map(item => {
       if (item.id !== id) return item;
@@ -738,6 +804,7 @@ function App() {
         ...item,
         isUserAdded: true,
         [field]: value,
+        ...(field === 'translation' && { translationUntranslated: false }),
         ...(field === 'translation' && { manualTranslation: true })
       };
       const nk = normalizeKey(updated.text);
@@ -746,23 +813,29 @@ function App() {
       }
       return updated;
     }));
+    if (field === 'translation') {
+      const hasUntranslatedLine = customLines.some(item => item.text?.trim() &&
+        (item.id === id ? !String(value || '').trim() : !item.translation?.trim()));
+      setCaptions(previous => previous ? { ...previous, needsTranslation: hasUntranslatedLine } : previous);
+    }
   }
 
   function shiftSingleLine(id, nextTime) {
-    const safeTime = Math.max(0, Math.round(nextTime * 1000) / 1000);
+    const safeTime = Math.max(-lyricOffset, roundMark(nextTime));
     const line = customLines.find(item => item.id === id);
     if (!line || line.time === safeTime) return;
+    timingEditRevision.current++;
     setLineUndo(previous => [...previous, { line, timeOnly: true }]);
-    manualTimePinnedRef.current = true;
     lyricsEdited.current = true;
     setCustomLines(previous => previous
-      .map(item => item.id === id ? { ...item, time: safeTime } : item)
+      .map(item => item.id === id ? { ...item, time: safeTime, timingPinned: true } : item)
       .sort((a, b) => a.time - b.time));
   }
 
   function removeLine(id) {
     const index = customLines.findIndex(item => item.id === id);
     if (index < 0) return;
+    timingEditRevision.current++;
     setLineUndo(previous => [...previous, { line: customLines[index], index }]);
     lyricsEdited.current = true;
     setCustomLines(previous => previous.filter(item => item.id !== id));
@@ -771,10 +844,15 @@ function App() {
   function undoLineEdit() {
     const edit = lineUndo.at(-1);
     if (!edit) return;
+    timingEditRevision.current++;
     setLineUndo(previous => previous.slice(0, -1));
     lyricsEdited.current = true;
     if (edit.snapshot) {
       setCustomLines(edit.snapshot);
+      if (Number.isFinite(edit.offset)) {
+        manualTimePinnedRef.current = true;
+        setLyricOffset(edit.offset);
+      }
       return;
     }
     setCustomLines(previous => {
@@ -785,7 +863,7 @@ function App() {
       }
       return previous.filter(item => item.id !== edit.secondId).map(item => {
         if (item.id !== edit.line.id) return item;
-        return edit.timeOnly ? { ...item, time: edit.line.time } : edit.line;
+        return edit.timeOnly ? { ...item, time: edit.line.time, timingPinned: edit.line.timingPinned } : edit.line;
       }).sort((a, b) => a.time - b.time);
     });
   }
@@ -1041,11 +1119,13 @@ function App() {
     const translated = await api.translate(first, last, replaceAutomatic ? { forceRefresh: true } : {}, false, offset, payload, captionData);
     if (revision !== rangeRevision.current || !Array.isArray(translated) || !translated.length) return false;
     const usedFallback = Array.isArray(translated) && translated.some(item => item?.fallback);
+    const untranslatedCount = translated.filter(item => item?.untranslated).length;
     const exactTransMap = new Map(translated.map(item => [Number(item.time), item.text]));
     setCustomLines(previous => revision !== rangeRevision.current ? previous : previous.map(item => {
       const sent = sentById.get(item.id);
       if (!sent || sent.text !== item.text) return item;
       const matched = exactTransMap.get(sent.time);
+      const needsReview = translated.some(entry => Number(entry.time) === sent.time && entry.untranslated);
       const nk = normalizeKey(item.text);
       if (matched && nk && !item.manualTranslation) {
         if (!usedFallback || !translationMemory.current.has(nk)) {
@@ -1053,15 +1133,17 @@ function App() {
         }
       }
       if (matched && !item.manualTranslation && (replaceAutomatic || !item.translation.trim())) {
-        return { ...item, translation: matched };
+        return { ...item, translation: matched, translationUntranslated: needsReview };
       }
       return item;
     }));
     const engineName = Array.isArray(translated) ? translated.find(it => it?.engine)?.engine : '';
-    report(usedFallback
-      ? '✓ Đã tự động dịch xong lời tiếng Việt (Cổng dự phòng — sẵn sàng xuất video).'
+    report(untranslatedCount
+      ? 'Dịch xong nhưng còn ' + untranslatedCount + ' câu giữ nguyên lời gốc vì chưa dịch được. Hãy rà các dòng có nhãn “Chưa dịch được”.'
+      : usedFallback
+      ? 'Đã dùng dịch vụ dịch dự phòng. Hãy rà lại sắc thái và cách xưng hô trước khi xuất.'
       : (engineName && !/^gemini-/i.test(engineName) ? `✓ Đã dịch xong qua ${engineName}.` : '✓ Đã cập nhật bản dịch tiếng Việt.'));
-    return true;
+    return untranslatedCount === 0;
   }
 
   async function runDirectTranslateNow(forceRefreshAll = true) {
@@ -1111,7 +1193,23 @@ function App() {
   window.__nleGetQueueCount = () => queue.length;
   window.__nleGetLyricOffset = () => lyricOffset;
   window.__nleAdjustLyricOffset = (delta, reset = false) => {
-    setLyricOffset(prev => reset ? 0 : Math.round((prev + Number(delta || 0)) * 100) / 100);
+    const next = reset ? 0 : roundMark(lyricOffset + Number(delta));
+    if (!Number.isFinite(next) || next === lyricOffset) return;
+    timingEditRevision.current++;
+    manualTimePinnedRef.current = true;
+    lyricsEdited.current = true;
+    setLineUndo(previous => [...previous, { snapshot: customLines, offset: lyricOffset }]);
+    setLyricOffset(next);
+  };
+  window.__nleAlignOffsetToSelectedLine = () => {
+    const line = excerpt[selectedLineIndex];
+    if (!line?.text?.trim()) {
+      setStatus('Hãy chọn câu phụ đề cần gán trước.');
+      return;
+    }
+    const delta = roundMark(currentMark() - line.time - lyricOffset);
+    window.__nleAdjustLyricOffset(delta);
+    setStatus('Đã gán câu vào mốc phát. Độ lệch mới áp dụng cho toàn bài.');
   };
   window.__nleSetVolume = vol01 => {
     const v = Math.max(0, Math.min(1, Number(vol01)));
@@ -1121,7 +1219,7 @@ function App() {
   window.__nleGetLoopCut = () => loopCut;
   window.__nlePinLineToTime = (lineId, exactSec) => {
     if (!lineId || !Number.isFinite(exactSec)) return;
-    shiftSingleLine(lineId, Math.max(0, Math.round((exactSec - lyricOffset) * 100) / 100));
+    shiftSingleLine(lineId, exactSec - lyricOffset);
   };
 
   // 1. "+ Thêm dòng" hoạt động TỨC THÌ mọi lúc (kể cả khi nền đang bận), tự cuộn & focus gõ ngay!
@@ -1166,45 +1264,33 @@ function App() {
       return;
     }
     const hasWords = excerpt.some(l => l?.text?.trim());
+    const revision = rangeRevision.current;
+    if (!hasWords || hasHallucinationSpam(excerpt)) {
+      window.dispatchEvent(new CustomEvent('nle-align-state', {
+        detail: { busy: true, label: 'Đang tìm lời có mốc…' }
+      }));
+      try {
+        const found = await loadCaptions('auto');
+        if (revision === rangeRevision.current) {
+          window.dispatchEvent(new CustomEvent('nle-align-state', {
+            detail: { busy: false, done: Boolean(found), label: '✓ Đã lấy lời' }
+          }));
+        }
+      } finally {
+        if (revision !== rangeRevision.current) {
+          window.dispatchEvent(new CustomEvent('nle-align-state', { detail: { busy: false } }));
+        }
+      }
+      return;
+    }
     window.dispatchEvent(new CustomEvent('nle-align-state', {
       detail: { busy: true, label: hasWords ? 'Đang khớp AI...' : 'Đang chép lời AI...' }
     }));
     try {
-      if (!hasWords || hasHallucinationSpam(excerpt)) {
-        if (pending.current) abortActiveWork();
-        setStatus('⚡ Đang tự động tìm & chép lời bài hát bằng AI…');
-        const data = await api.captions(first, last, 'auto');
-        if (Array.isArray(data?.lines) && data.lines.some(l => l?.text?.trim())) {
-          const built = hydrateLinesWithMemory(makeLines(data.lines, nextLineId));
-          setCustomLines(built);
-          setCaptions({ ...data, captionRange: [first, last], needsTranslation: false });
-          if (!data.originalVietnamese) {
-            await translateRange(first, last, built, setStatus, false, data);
-          }
-          setStatus(`✓ Đã tự động chép & khớp ${built.filter(l => l.text.trim()).length} câu phụ đề.`);
-          window.dispatchEvent(new CustomEvent('nle-align-state', { detail: { busy: false, done: true, label: '✓ Đã lấy lời AI' } }));
-          return;
-        }
-        // Neu auto chua ra, thu truc tiep Gemini Audio Recognition
-        setStatus('⚡ Đang dùng AI Gemini nghe giai điệu để chép lời…');
-        const gemData = await api.captions(first, last, 'audio');
-        if (Array.isArray(gemData?.lines) && gemData.lines.some(l => l?.text?.trim())) {
-          const builtGem = hydrateLinesWithMemory(makeLines(gemData.lines, nextLineId));
-          setCustomLines(builtGem);
-          setCaptions({ ...gemData, captionRange: [first, last], needsTranslation: false });
-          if (!gemData.originalVietnamese) {
-            await translateRange(first, last, builtGem, setStatus, false, gemData);
-          }
-          setStatus(`✓ Đã chép lời từ nhạc thành công (${builtGem.filter(l => l.text.trim()).length} câu).`);
-          window.dispatchEvent(new CustomEvent('nle-align-state', { detail: { busy: false, done: true, label: '✓ Đã chép lời AI' } }));
-          return;
-        }
-        setStatus('Chưa phát hiện được lời tự động cho đoạn này — bạn có thể bấm "+ Thêm dòng" để gõ lời.');
-        window.dispatchEvent(new CustomEvent('nle-align-state', { detail: { busy: false } }));
-      } else {
-        const aligned = await runGpuSync(true);
-        window.dispatchEvent(new CustomEvent('nle-align-state', { detail: { busy: false, done: aligned, label: '✓ Đã khớp AI' } }));
-      }
+      const aligned = await runGpuSync(true);
+      window.dispatchEvent(new CustomEvent('nle-align-state', {
+        detail: { busy: false, done: aligned, label: '✓ Đã khớp AI' }
+      }));
     } catch (err) {
       const msg = (err?.message || 'Chưa khớp được phụ đề AI.').replace(/^Error invoking remote method '[^']+': Error: /, '');
       setStatus(msg);
@@ -1212,102 +1298,172 @@ function App() {
     }
   };
 
-  // 3. Đảm bảo bấm Play 100% PHÁT NHẠC (tự động cứu hộ qua fullPlayer hoặc cắt preview.wav cục bộ nếu stream hết hạn!)
-  window.__nleTogglePlayback = async () => {
-    const cAud = player.current;
-    const fAud = fullPlayer.current;
-    if ((cAud && !cAud.paused) || (fAud && !fAud.paused)) {
-      cAud?.pause();
-      fAud?.pause();
-      setCutPlaying(false);
-      setFullPlaying(false);
-      return false;
-    }
-
-    if (previewVolume <= 0.01) {
-      setPreviewVolume(0.85);
-      if (cAud) { cAud.volume = 0.85; cAud.muted = false; }
-      if (fAud) { fAud.volume = 0.85; fAud.muted = false; }
-    }
-
-    const cStart = Number(start) || 0;
-    const cEnd = Number(end) || (cStart + 28);
-    const isLocalClipUrl = Boolean(clip?.url && clip.url.startsWith('file:'));
-
-    const tryPlayElement = async (el, seekTo) => {
-      if (!el || !(el.src || el.currentSrc)) return false;
+  async function playAt(audio, mediaTime, rate) {
+    if (!audio || !(audio.currentSrc || audio.src) || audio.error) return false;
+    try {
+      if (Number.isFinite(audio.duration) && mediaTime >= audio.duration) return false;
+      audio.playbackRate = rate;
+      if (audio.readyState === 0 || Math.abs(audio.currentTime - mediaTime) > 0.05) {
+        audio.currentTime = mediaTime;
+      }
+      let timer;
       try {
-        el.muted = false;
-        if (el.volume <= 0.01) el.volume = 0.85;
-        if (Number.isFinite(seekTo)) {
-          try { el.currentTime = seekTo; } catch {}
-        }
-        await el.play();
+        await Promise.race([
+          audio.play(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Không thể bắt đầu phát âm thanh.')), 5000);
+          })
+        ]);
         return true;
       } catch {
+        audio.pause();
         return false;
+      } finally {
+        clearTimeout(timer);
       }
-    };
-
-    // Tang 1: Phat tren player.current neu da san sang
-    if (cAud && clip?.url && !cutError && (cutLoaded || isLocalClipUrl || cAud.readyState >= 1)) {
-      const target = (cAud.currentTime >= cStart && cAud.currentTime < cEnd - 0.1) ? cAud.currentTime : cStart;
-      if (await tryPlayElement(cAud, target)) return true;
+    } catch {
+      return false;
     }
+  }
 
-    // Tang 2: Phat ngay tren fullPlayer (timeline.wav toan bai) tai dung moc cStart!
-    if (fAud && (fAud.src || fAud.currentSrc)) {
-      const target = (fAud.currentTime >= cStart && fAud.currentTime < cEnd - 0.1) ? fAud.currentTime : cStart;
-      if (await tryPlayElement(fAud, target)) {
-        activePlayer.current = 'full';
-        return true;
-      }
+  window.__nleTogglePlayback = async () => {
+    if (playPreparation.current || playWhenLoaded.current || !validRange || recordingMissing) return false;
+    const cutAudio = player.current;
+    const fullAudio = fullPlayer.current;
+    if ((cutAudio && !cutAudio.paused) || (fullAudio && !fullAudio.paused)) {
+      cutAudio?.pause();
+      fullAudio?.pause();
+      return false;
     }
-
-    // Tang 3: Stream URL truc tiep bi chan/het han va timeline.wav chua xong -> Trich xuat ngay preview.wav cuc bo & phat!
-    setStatus('⚡ Đang nạp âm thanh đoạn cắt để phát…');
+    const first = Number(start);
+    const last = Number(end);
+    const mark = currentMark();
+    const playWhole = Boolean(fullAudio?.src && activePlayer.current === 'full' && !fullCutPlayback.current);
+    const target = playWhole
+      ? (Number.isFinite(fullAudio.duration) && mark >= fullAudio.duration - 0.02 ? 0 : mark)
+      : (mark >= first && mark < last - 0.02 ? mark : first);
+    const attempt = {};
+    const revision = rangeRevision.current;
+    const isCurrent = () => playPreparation.current === attempt && revision === rangeRevision.current;
+    playPreparation.current = attempt;
+    requestedSongTime.current = target;
     try {
-      const builtPrev = await api.preview(cStart, cEnd, playbackSpeed || 1);
-      if (builtPrev?.url) {
+      fullCutPlayback.current = false;
+      const hasSavedCut = Boolean(!playWhole && cutAudio && clip && coversRange(mediaClock, first, last));
+      if (hasSavedCut && cutAudio.error) cutAudio.load();
+      if (hasSavedCut && await playAt(cutAudio, toMediaTime(mediaClock, target), playbackSpeed / mediaClock.rate)) {
+        if (!isCurrent()) cutAudio.pause();
+        else {
+          setCutError(false);
+          setStatus('');
+        }
+        return isCurrent();
+      }
+      if (!isCurrent()) return false;
+
+      const fullSource = fullAudio?.src;
+      const failed = failedFullPlayback.current;
+      if (fullSource && !(failed?.audio === fullAudio && failed.source === fullSource)) {
+        fullCutPlayback.current = !playWhole;
+        const started = await playAt(fullAudio, target, playbackSpeed);
+        if (!isCurrent()) {
+          if (started) fullAudio.pause();
+          return false;
+        }
+        if (started) {
+          failedFullPlayback.current = null;
+          setStatus('');
+          return true;
+        }
+        fullCutPlayback.current = false;
+        failedFullPlayback.current = { audio: fullAudio, source: fullSource };
+      }
+
+      if (playWhole) {
+        failedFullPlayback.current = null;
+        throw new Error('Không phát được bản thu tại vị trí này. Bấm Phát để thử lại.');
+      }
+      if (hasSavedCut) throw new Error('Không phát được đoạn cắt. Hãy thử lại hoặc chọn bản thu khác.');
+      setStatus('Đang chuẩn bị âm thanh đoạn cắt…');
+      // Generate at native speed so changing playback speed can reuse the same excerpt.
+      const prepared = await api.preview(first, last, 1);
+      if (!isCurrent()) return false;
+      if (!prepared?.url) throw new Error('Không nhận được âm thanh đoạn cắt.');
+      const source = { ...prepared, start: first, end: last, playbackSpeed: 1 };
+      if (source.url === clip?.url && cutAudio) {
+        if (cutAudio.error) cutAudio.load();
         setCutError(false);
-        setClip({ ...builtPrev, duration: Math.max(fullDuration || 0, cEnd), streaming: false });
+        if (!await playAt(cutAudio, toMediaTime(clipClock(source), target), playbackSpeed)) {
+          throw new Error('Không phát được đoạn cắt. Hãy thử lại hoặc chọn bản thu khác.');
+        }
+        if (!isCurrent()) {
+          cutAudio.pause();
+          return false;
+        }
         setStatus('');
-        setTimeout(async () => {
-          const freshAud = player.current;
-          if (freshAud) {
-            freshAud.muted = false;
-            freshAud.volume = Math.max(0.85, previewVolume);
-            // preview.wav da duoc cat tu [cStart..cEnd] nen bat dau tu giay 0 (hoac cStart neu full)
-            try { await freshAud.play(); } catch {}
-          }
-        }, 90);
         return true;
       }
-    } catch (err) {
-      const msg = (err?.message || 'Chưa tải được âm thanh bài hát này — hãy bấm "Nguồn nhạc" để chọn bản thu khác.').replace(/^Error invoking remote method '[^']+': Error: /, '');
-      setStatus(msg);
+      playWhenLoaded.current = { url: source.url, revision };
+      setCutError(false);
+      setClip(source);
+      return true;
+    } catch (error) {
+      if (isCurrent()) {
+        const message = (error?.message || 'Không phát được âm thanh.').replace(/^Error invoking remote method '[^']+': Error: /, '');
+        setCutError(true);
+        setStatus(message);
+      }
+      return false;
+    } finally {
+      if (playPreparation.current === attempt) playPreparation.current = null;
     }
-    return false;
   };
 
-  function seekPreview(targetSec) {
+  useEffect(() => {
+    const queued = playWhenLoaded.current;
+    if (!queued || queued.url !== clip?.url) return;
+    const timer = setTimeout(() => {
+      if (playWhenLoaded.current !== queued) return;
+      playWhenLoaded.current = null;
+      if (queued.revision !== rangeRevision.current) return;
+      setCutError(true);
+      setStatus('Mất quá nhiều thời gian để mở đoạn nhạc. Bấm phát để thử lại.');
+    }, 10000);
+    return () => clearTimeout(timer);
+  }, [clip?.url]);
+
+  function seekPreview(targetSec, playWhole = false) {
     const time = Number(targetSec);
     if (!Number.isFinite(time)) return;
-    const absolute = Math.max(0, time);
-    const first = Number(start) || 0;
-    const last = Number(end) || first;
-    const useCut = activePlayer.current === 'clip' && absolute >= first && absolute < last;
-    const audio = useCut ? player.current : fullPlayer.current;
+    const fullAudio = fullPlayer.current;
+    const cutAudio = player.current;
+    const duration = Number.isFinite(fullAudio?.duration) ? fullAudio.duration : fullDuration;
+    const maxTime = duration > 0 ? Math.max(0, duration - (playWhole ? 0.02 : 0)) : Infinity;
+    const absolute = Math.max(0, Math.min(time, maxTime));
+    const resume = playWhole || cutAudio?.paused === false;
+    const useCut = cutReady && absolute >= cutStart && absolute < cutEnd &&
+      (!fullAudio?.src || (!playWhole && activePlayer.current === 'clip'));
+    const audio = useCut ? cutAudio : fullAudio;
+    requestedSongTime.current = absolute;
     activePlayer.current = useCut ? 'clip' : 'full';
     if (useCut) {
       setFullPosition(null);
-      setPosition((absolute - first) / playbackSpeed);
+      setPosition((absolute - cutStart) / playbackSpeed);
     } else {
-      player.current?.pause();
+      cutAudio?.pause();
+      if (playWhole || absolute < cutStart || absolute >= cutEnd) fullCutPlayback.current = false;
       setFullPosition(absolute);
     }
-    if (audio?.readyState > 0) {
-      try { audio.currentTime = absolute; } catch {}
+    if (audio?.src) {
+      const mediaTime = useCut ? toMediaTime(mediaClock, absolute) : absolute;
+      if (Math.abs(audio.currentTime - mediaTime) > 0.01 || audio.readyState === 0) audio.currentTime = mediaTime;
+      if (resume && audio.paused && !audio.error) {
+        audio.play().catch(error => {
+          if (error.name !== 'AbortError' && audio.isConnected) setStatus('Không phát được tại vị trí này. Bấm Phát để thử lại.');
+        });
+      }
+    } else if (playWhole && !recordingMissing) {
+      setStatus('Bản thu chưa sẵn sàng để phát.');
     }
   }
   window.__nleSeekSeconds = seekPreview;
@@ -1343,14 +1499,12 @@ function App() {
       return dest;
     }
   };
-  window.__nleSnapChorusToPhrases = () => {
-    const cStart = Number(start) || 0;
-    const cEnd = Number(end) || (cStart + 28);
+  function snapChorusToPhrases(cStart, cEnd) {
     const valid = customLines
       .filter(l => l?.text?.trim())
       .map(l => ({ time: shiftTime(l.time), text: l.text.trim() }))
       .sort((a, b) => a.time - b.time);
-    if (!valid.length) return;
+    if (!valid.length) return [cStart, cEnd];
     let ns = cStart;
     let ne = cEnd;
     const nearFirst = valid.filter(r => cStart - 0.8 <= r.time && r.time <= cStart + 2.4);
@@ -1365,31 +1519,54 @@ function App() {
       if (fullDuration > 5) tail = Math.min(fullDuration, tail);
       if (tail > ns + 4) ne = Math.round(tail * 100) / 100;
     }
+    return ne - ns >= 1 ? [ns, ne] : [cStart, cEnd];
+  }
+
+  window.__nleSnapChorusToPhrases = () => {
+    const [ns, ne] = snapChorusToPhrases(Number(start), Number(end));
+    if (!validRange) return;
     commitManualRange(ns, ne);
     setStatus(`✓ Đã căn khít mốc đầu/cuối câu hát (${ns.toFixed(2)}s → ${ne.toFixed(2)}s).`);
   };
   window.__nleSmartChorusSuggest = peaksArr => {
+    if (!segment || rangeBusy || draggingRange) return;
     const applySnap = window.__NLE_STATE__?.prefs?.phraseSnap !== '0.00s / 0.00s';
-    if (segment?.suggested && Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start + 3) {
-      const curS = Number(start) || 0;
-      const curE = Number(end) || 0;
-      if (Math.abs(curS - segment.start) > 1.5 || Math.abs(curE - segment.end) > 1.5) {
-        useSuggestedRange();
-        if (applySnap) setTimeout(() => window.__nleSnapChorusToPhrases?.(), 60);
-        return;
-      }
-    }
-    const dur = Math.max(fullDuration || 0, segment?.duration || 0, Number(end) || 60);
-    const targetLen = Math.min(30, Math.max(15, dur * 0.28));
+    const dur = Math.min(86400, fullDuration || Number(segment.duration) || 0);
+    const apply = (first, last) => {
+      const boundedEnd = Math.min(last, dur);
+      const [ns, ne] = applySnap ? snapChorusToPhrases(first, boundedEnd) : [first, boundedEnd];
+      const nextStart = roundMark(ns);
+      const nextEnd = Math.min(roundMark(dur), roundMark(ne));
+      if (nextEnd - nextStart < 1) return false;
+      const unchanged = Number(start) === nextStart && Number(end) === nextEnd;
+      commitManualRange(nextStart, nextEnd);
+      seekPreview(nextStart);
+      setStatus(unchanged
+        ? 'Bạn đang ở đoạn điệp khúc gợi ý.'
+        : `Đã chọn điệp khúc gợi ý ${formatFixedMark(nextStart)}–${formatFixedMark(nextEnd)}.`);
+      return true;
+    };
+    if (segment.suggested && Number.isFinite(segment.start) && segment.start >= 0 &&
+        Number.isFinite(segment.end) && apply(segment.start, segment.end)) return;
+
     const valid = customLines
       .filter(l => l?.text?.trim())
       .map(l => ({ time: shiftTime(l.time), text: l.text.trim() }))
+      .filter(line => line.time < dur)
       .sort((a, b) => a.time - b.time);
+    const hasPeaks = peaksArr?.length > 16;
+    if (dur < 1 || (!hasPeaks && valid.length < 3)) {
+      setStatus(fullRecording?.url
+        ? 'Chưa đủ dữ liệu để gợi ý điệp khúc. Bạn có thể chọn đoạn trên dòng thời gian.'
+        : 'Đang chờ bản thu hoặc phụ đề để gợi ý điệp khúc.');
+      return;
+    }
+    const targetLen = Math.min(dur, 30, Math.max(15, dur * 0.28));
 
     let bestS = Math.min(Math.max(0, dur * 0.25), Math.max(0, dur - targetLen));
     let bestScore = -1;
-    const minSearch = dur > 45 ? Math.min(12, dur * 0.12) : 0;
-    const maxSearch = Math.max(minSearch + 1, dur - targetLen);
+    const maxSearch = dur - targetLen;
+    const minSearch = dur > 45 ? Math.min(maxSearch, 12, dur * 0.12) : 0;
 
     for (let t = minSearch; t <= maxSearch; t += 1.5) {
       let score = 0;
@@ -1398,7 +1575,7 @@ function App() {
         const wordsCount = linesInWin.reduce((acc, r) => acc + r.text.split(/\s+/).length, 0);
         score += linesInWin.length * 3.2 + wordsCount * 0.55;
       }
-      if (peaksArr && peaksArr.length > 16 && dur > 5) {
+      if (hasPeaks && dur > 5) {
         const i0 = Math.max(0, Math.floor((t / dur) * peaksArr.length));
         const i1 = Math.min(peaksArr.length, Math.ceil(((t + targetLen) / dur) * peaksArr.length));
         if (i1 > i0) {
@@ -1408,18 +1585,12 @@ function App() {
         }
       }
       if (t >= dur * 0.22 && t <= dur * 0.65) score += 4.5;
-      if (Math.abs(t - (Number(start) || 0)) < 6) score -= 8.0;
       if (score > bestScore) {
         bestScore = score;
         bestS = t;
       }
     }
-    const ns = Math.max(0, Math.round(bestS * 100) / 100);
-    const ne = Math.min(dur, Math.round((ns + targetLen) * 100) / 100);
-    commitManualRange(ns, ne);
-    if (applySnap && valid.length) setTimeout(() => window.__nleSnapChorusToPhrases?.(), 60);
-    window.__nleSeekSeconds(ns);
-    setStatus(`⚡ Đã chọn đoạn điệp khúc gợi ý (${ns.toFixed(2)}s → ${ne.toFixed(2)}s).`);
+    apply(bestS, bestS + targetLen);
   };
 
   function translate() {
@@ -1435,7 +1606,8 @@ function App() {
 
   async function runGpuSync(manual = false) {
     const range = cut(manual ? setCaptionStatus : () => {});
-    if (!range || recordingMissing || gpuSyncInFlightRef.current) return false;
+    if (!range || recordingMissing ||
+        gpuSyncInFlightRef.current?.rangeRevision === rangeRevision.current) return false;
     const [first, last] = range;
     const poisoned = hasHallucinationSpam(excerpt);
     if (poisoned || (manual && !excerpt.length)) {
@@ -1445,25 +1617,34 @@ function App() {
     if (!manual && manualTimePinnedRef.current) return;
 
     const rangeKey = `${first}-${last}`;
-    const hasLocalClip = Boolean(clip?.url && !clip?.streaming);
+    const hasLocalClip = Boolean(fullRecording?.url || clip?.url);
     const revision = rangeRevision.current;
+    const editRevision = timingEditRevision.current;
+    const job = { rangeRevision: revision, id: crypto.randomUUID() };
+    const isCurrent = () => gpuSyncInFlightRef.current === job && revision === rangeRevision.current;
     gpuSyncRef.current = rangeKey;
-    gpuSyncInFlightRef.current = true;
-    setGpuSyncState({ key: rangeKey, status: 'syncing', detail: '⚡ Đang tự động khớp giọng hát tự động…' });
+    gpuSyncInFlightRef.current = job;
+    setGpuSyncState({ key: rangeKey, status: 'syncing', detail: 'Đang căn lời theo giọng hát…' });
     if (manual) setCaptionStatus('⚡ Đang tự căn chữ khớp theo giọng hát…');
 
     try {
       const snapshot = customLines;
       const payloadLines = customLines.map(item => ({ ...item, time: shiftTime(item.time) }));
-      const requestAlignment = () => api.alignCaptions?.(first, last, payloadLines, manual);
-      let res = await requestAlignment();
-      const deadline = Date.now() + 120000;
-      while (res?.alignmentPending && manual && Date.now() < deadline && revision === rangeRevision.current) {
+      let res = await api.alignCaptions(first, last, payloadLines, job.id);
+      const deadline = Date.now() + 135000;
+      let stage;
+      while (res?.alignmentPending && Date.now() < deadline && isCurrent()) {
+        if (res.stage !== stage) {
+          stage = res.stage;
+          const detail = stage === 'cpu' ? 'Đang căn lời theo giọng hát bằng CPU…' : 'Đang đối chiếu lời với giọng hát…';
+          setGpuSyncState({ key: rangeKey, status: 'syncing', detail });
+          setCaptionStatus(detail);
+        }
         await new Promise(resolve => setTimeout(resolve, 1500));
-        if (revision !== rangeRevision.current) return false;
-        res = await requestAlignment();
+        if (!isCurrent() || editRevision !== timingEditRevision.current) break;
+        res = await api.captionSyncStatus(job.id);
       }
-      if (revision !== rangeRevision.current) return false;
+      if (!isCurrent()) return false;
       if (res?.alignmentPending) {
         res = { aligned: false, timedOut: true, reason: 'Khớp phụ đề quá thời gian. Hãy chọn đoạn ngắn hơn rồi thử lại.' };
       }
@@ -1475,9 +1656,11 @@ function App() {
         if (manual) setStatus(message);
         return false;
       }
-      if (!manual && manualTimePinnedRef.current) {
-        setGpuSyncState({ key: rangeKey, status: 'idle', detail: 'Giữ nguyên mốc bạn vừa chỉnh tay.' });
-        return;
+      if (editRevision !== timingEditRevision.current || (!manual && manualTimePinnedRef.current)) {
+        const message = 'Giữ nguyên mốc bạn vừa chỉnh tay.';
+        setGpuSyncState({ key: rangeKey, status: 'idle', detail: message });
+        if (manual) setStatus(message);
+        return false;
       }
       if (!res?.aligned || !Array.isArray(res.lines) || !res.lines.length) {
         // If local audio wasn't ready yet when this attempt started, clear gpuSyncRef so it auto-retries when timeline.wav lands!
@@ -1486,8 +1669,8 @@ function App() {
         }
         const msg = res?.reason || 'Giữ nguyên mốc phụ đề hiện tại.';
         setGpuSyncState({ key: (hasLocalClip || res?.timedOut) ? rangeKey : '', status: 'idle', detail: msg });
-        if (manual) { setCaptionStatus(msg); setStatus(msg); }
-        else setCaptionStatus(prev => /căn khớp|khớp giọng/i.test(prev) ? '' : prev);
+        setCaptionStatus(msg);
+        if (manual) setStatus(msg);
         return;
       }
 
@@ -1498,15 +1681,15 @@ function App() {
         if (manual) setStatus(message);
         return false;
       }
-      if (manual) {
-        manualTimePinnedRef.current = false; lastUntranslatedSigRef.current = '';
-        setLineUndo(prev => [...prev, { snapshot }]);
-      }
+      if (manual) manualTimePinnedRef.current = false;
+      lastUntranslatedSigRef.current = '';
+      lyricsEdited.current = true;
+      setLineUndo(prev => [...prev, { snapshot, offset: lyricOffset }]);
 
       if (!res.transcribed) {
         setCustomLines(prev => prev
           .map(item => {
-            const nextT = timeById.get(item.id) ?? shiftTime(item.time);
+            const nextT = item.timingPinned ? shiftTime(item.time) : timeById.get(item.id) ?? shiftTime(item.time);
             const nk = normalizeKey(item.text);
             const mem = nk ? translationMemory.current.get(nk) : null;
             const tr = item.translation?.trim() ? item.translation : (mem?.tr || '');
@@ -1552,14 +1735,19 @@ function App() {
       }
 
       const off = Number(res.offset) || 0;
-      const offText = Math.abs(off) >= 0.05 ? ` (bù ${off > 0 ? '+' : ''}${off.toFixed(2)}s)` : ' (chuẩn từng câu)';
+      const offText = Math.abs(off) >= 0.05 ? ` (bù ${off > 0 ? '+' : ''}${off.toFixed(2)}s)` : '';
       const devText = res.device ? ` · ${res.device}` : '';
-      const summary = `⚡ Đã căn mốc phụ đề${offText}`;
+      const matched = Number(res.matchedCount) || 0;
+      const summary = res.alignmentMode === 'per-line' && matched
+        ? `Đã căn phụ đề theo ${matched} câu khớp giọng hát`
+        : `Đã căn mốc phụ đề${offText}`;
       setGpuSyncState({ key: rangeKey, status: 'synced', detail: summary + devText });
-      if (manual) { setCaptionStatus(summary + '.'); setStatus(summary + '.'); }
+      setCaptionError(false);
+      setCaptionStatus(summary + '.');
+      if (manual) setStatus(summary + '.');
       return true;
     } catch (err) {
-      if (revision !== rangeRevision.current) return;
+      if (!isCurrent()) return;
       if (!hasLocalClip && !manual) {
         gpuSyncRef.current = '';
       }
@@ -1572,13 +1760,19 @@ function App() {
       }
       return false;
     } finally {
-      gpuSyncInFlightRef.current = false;
+      if (gpuSyncInFlightRef.current === job) gpuSyncInFlightRef.current = null;
     }
   }
 
   function loadCaptions(source, translationOnly = false) {
     const range = cut(setCaptionStatus);
-    if (!range || pending.current || recordingMissing) return;
+    if (!range || recordingMissing) return;
+    const requestKey = JSON.stringify([rangeRevision.current, range, source, translationOnly]);
+    if (captionRequest.current?.key === requestKey) return captionRequest.current.promise;
+    if (pending.current) {
+      setStatus('Đang có tác vụ khác. Hãy đợi tác vụ đó hoàn tất để lấy lời.');
+      return;
+    }
     const revision = rangeRevision.current;
     const current = () => revision === rangeRevision.current;
     const report = message => { if (current()) { setCaptionStatus(message); setStatus(message); } };
@@ -1592,8 +1786,8 @@ function App() {
       audio: 'Đang chuẩn bị âm thanh và chép lời bằng Gemini…',
       video: 'Đang tải video và đọc chữ trong hình bằng Gemini…'
     };
-    act(translationOnly ? 'Đang thử dịch lại…' : progress[source], async () => {
-      setStatus('');
+    let found = false;
+    const promise = act(translationOnly ? 'Đang thử dịch lại…' : progress[source], async () => {
       try {
         let data = captions;
         let lines = customLines;
@@ -1624,35 +1818,31 @@ function App() {
             throw new Error('Phụ đề trả về sai mốc. Hãy thử lại.');
           }
 
-          const freshRows = hydrateLinesWithMemory(makeLines(fetched, nextLineId)).map(r =>
-            lyricOffset ? { ...r, time: roundMark(Math.max(0, r.time - lyricOffset)) } : r
-          );
+          const freshRows = hydrateLinesWithMemory(makeLines(fetched, nextLineId));
+          const previousRows = hydrateLinesWithMemory(customLines).map(line => ({ ...line, time: shiftTime(line.time) }));
 
           if (mergeMode === 'append_tail') {
-            const keptHead = hydrateLinesWithMemory(customLines).filter(l => {
-              const t = shiftTime(l.time);
+            const keptHead = previousRows.filter(l => {
+              const t = l.time;
               return t < fetchRange[0] + 0.05 && (Boolean(l.text?.trim()) || t < boundarySec - 0.25);
             });
             lines = [...keptHead, ...freshRows].sort((a, b) => a.time - b.time);
           } else if (mergeMode === 'prepend_head') {
-            const trimmedHead = freshRows.filter(l => shiftTime(l.time) < boundarySec - 0.05);
-            const keptTail = hydrateLinesWithMemory(customLines).filter(l => shiftTime(l.time) >= boundarySec - 0.05);
+            const trimmedHead = freshRows.filter(l => l.time < boundarySec - 0.05);
+            const keptTail = previousRows.filter(l => l.time >= boundarySec - 0.05);
             lines = [...trimmedHead, ...keptTail].sort((a, b) => a.time - b.time);
           } else {
-            const preservedOutside = hydrateLinesWithMemory(customLines).filter(l => {
-              const t = shiftTime(l.time);
-              return Boolean(l.text?.trim()) && (t < range[0] - 0.35 || t > range[1] + 0.35);
+            const preservedOutside = previousRows.filter(l => {
+              const t = l.time;
+              return t < range[0] - 0.35 || t > range[1] + 0.35;
             });
             lines = [...preservedOutside, ...freshRows].sort((a, b) => a.time - b.time);
           }
 
-          recordCoveredSpan(range[0], range[1]);
-          if (metadata.captionSource === 'lrclib' || metadata.captionSource === 'youtube') {
-            recordCoveredSpan(0, Math.max(fullDuration || 0, 86400));
-          }
+          if (freshRows.some(line => line.text.trim())) recordCoveredSpan(fetchRange[0], fetchRange[1]);
           const activeInClip = lines.filter((l, idx, arr) =>
-            Boolean(l.text?.trim()) && shiftTime(l.time) < range[1] &&
-            (arr[idx + 1] ? shiftTime(arr[idx + 1].time) : Infinity) > range[0]
+            Boolean(l.text?.trim()) && l.time < range[1] &&
+            (arr[idx + 1] ? arr[idx + 1].time : Infinity) > range[0]
           );
           data = {
             ...metadata,
@@ -1675,19 +1865,31 @@ function App() {
           setSelectedLineIndex(0);
         }
         const count = lines.filter(line => line.text.trim()).length;
-        if (count && !data.originalVietnamese) {
-          await translateRange(...range, lines, report, false, data, translationOnly ? lyricOffset : 0);
-        }
+        const offset = translationOnly ? lyricOffset : 0;
+        const needsTranslation = !data?.originalVietnamese && lines.some((line, index) =>
+          line.text.trim() && !line.translation.trim() && line.time + offset < range[1] &&
+          (lines[index + 1]?.time ?? Infinity) + offset > range[0]);
+        const translated = !needsTranslation || await translateRange(...range, lines, report, false, data, offset);
         if (!current()) return;
-        setCaptions(previous => ({ ...previous, needsTranslation: false }));
-        report(count ? `✓ Đã cập nhật ${count} dòng phụ đề cho đoạn này.` : 'Đoạn này là nhạc dạo hoặc chưa có tiếng hát rõ (hãy kéo khung xanh sang đoạn điệp khúc hoặc bấm Dán lời).');
+        setCaptions(previous => ({ ...previous, needsTranslation: !translated }));
+        found = count > 0;
+        if (!needsTranslation) {
+          report(found ? `✓ Đã cập nhật ${count} dòng phụ đề cho đoạn này.` : 'Chưa tìm thấy lời có mốc cho đoạn đã chọn. Bạn có thể đổi đoạn hoặc dán lời.');
+        }
       } catch (error) {
         if (current()) setCaptionError(true);
         throw error;
       } finally {
+        if (current()) setCaptionTask(false);
+      }
+    }, report).then(() => found).finally(() => {
+      if (captionRequest.current?.key === requestKey) {
+        captionRequest.current = null;
         setCaptionTask(false);
       }
-    }, report);
+    });
+    captionRequest.current = { key: requestKey, promise };
+    return promise;
   }
 
   function swapPronouns() {
@@ -1730,6 +1932,9 @@ function App() {
       backgroundImage,
       saveSrt,
       customLines: payload,
+      captionRecording: payload.some(line => line.text?.trim())
+        ? { youtubeId: segment.youtubeId || '', recordingUrl: segment.recordingUrl || '' }
+        : null,
       allowEmptyCaptions: audioOnly,
       captions: !audioOnly && captionsMatch ? { ...captions, originalVietnamese } : (originalVietnamese ? { originalVietnamese: true } : null),
       draft: {
@@ -1762,6 +1967,7 @@ function App() {
           artist: segment.artist,
           lines: segment.lines,
           source: segment.source,
+          audioSource: segment.audioSource,
           duration: segment.duration,
           youtubeId: segment.youtubeId,
           recordingUrl: segment.recordingUrl,
@@ -1771,6 +1977,52 @@ function App() {
         }
       })
     };
+  }
+
+  function exportResult(output, item) {
+    const { options } = item;
+    const source = options.segmentSnapshot || {};
+    const sourceLabel = source.source === 'local'
+      ? 'Tệp trên máy'
+      : source.audioSource === 'soundcloud' || source.recordingUrl
+        ? 'SoundCloud'
+        : source.youtubeId
+          ? 'YouTube'
+          : output.sourceLabel || '';
+    return { ...output, start: item.start, end: item.end, title: item.title, artist: item.artist,
+      theme: options.theme, backgroundImage: options.backgroundImage,
+      sourceLabel,
+      tiktokCaption: options.draft?.tiktokCaption ?? makeTikTokCaption(item.title, item.artist) };
+  }
+
+  async function renderExport(item, offset) {
+    const job = { ...item, requestId: crypto.randomUUID(), percent: 0, stage: 'prepare' };
+    exportJob.current = job;
+    setActiveExport(job);
+    try {
+      return await api.export(item.start, item.end, {}, offset, { ...item.options, exportRequestId: job.requestId });
+    } catch (error) {
+      if (!job.cancellation || !(await job.cancellation)) throw error;
+      return null;
+    } finally {
+      exportJob.current = null;
+      setActiveExport(null);
+    }
+  }
+
+  function cancelExport() {
+    const job = exportJob.current;
+    if (!job || job.cancellation) return;
+    job.cancellation = api.cancelTask(true).then(() => true, () => {
+      job.cancellation = null;
+      setStatus('Không hủy được mục đang xuất.');
+      return false;
+    });
+  }
+
+  function toggleExportPause() {
+    pauseAfterExport.current = !pauseAfterExport.current;
+    setQueuePaused(pauseAfterExport.current);
   }
 
   function exportVideo() {
@@ -1789,13 +2041,15 @@ function App() {
     setResult(null);
     const message = canExportRemoteDraft && !recording ? 'Đang tìm bản thu…' :
       audioOnly || originalVietnamese ? 'Đang dựng MP4…' : 'Đang rà bản dịch và dựng MP4…';
-    setStatus(message);
     navigate(2);
     act(message, async () => {
-      console.info('[export] request', { title: options.title, artist: options.artist,
-        sourceUrl: options.segmentSnapshot?.sourceUrl || options.draft?.track?.sourceUrl,
-        lookupUrl: options.draft?.track?.lookupUrl, recordingMissing });
-      const output = await api.export(...range, {}, lyricOffset, options);
+      const item = { id: crypto.randomUUID(), title: options.title, artist: options.artist,
+        start: range[0], end: range[1], options, single: true };
+      const output = await renderExport(item, lyricOffset);
+      if (!output) {
+        setStatus('Đã hủy xuất video.');
+        return;
+      }
       if (output.reviewedTranslations?.length) {
         setCustomLines(previous => previous.map(item => {
           if (item.manualTranslation) return item;
@@ -1803,7 +2057,8 @@ function App() {
           return hit ? { ...item, translation: hit.text } : item;
         }));
       }
-      setResult({ ...output, title: options.title, artist: options.artist, theme: options.theme, backgroundImage: options.backgroundImage, tiktokCaption: options.draft.tiktokCaption });
+      setResult(exportResult(output, item));
+      setCompletedExports(prev => [...prev, { ...item, done: true, name: output.name }]);
       setStatus(output.warning || (output.reviewedTranslations?.length
         ? 'Đã xuất video và cập nhật bản dịch sau khi rà.' : 'Đã xuất video.'));
       setLibrary(await api.library());
@@ -1821,7 +2076,7 @@ function App() {
     const options = buildExportOptions(true);
     act('', async () => {
       options.recordingToken = await api.queueRecording();
-      const id = nextLineId();
+      const id = crypto.randomUUID();
       setQueue(prev => [...prev, { id, title: options.title, artist: options.artist, start: range[0], end: range[1], options }]);
       setStatus(`Đã đưa "${options.title}" vào danh sách chờ (${queue.length + 1} bài).`);
     });
@@ -1840,33 +2095,53 @@ function App() {
 
   function runQueue() {
     const items = queue.filter(item => !item.recordingMissing);
-    if (!items.length) return;
+    if (!items.length || pending.current) return;
+    pauseAfterExport.current = false;
+    setQueuePaused(false);
+    navigate(2);
     act(`Đang xuất danh sách chờ (1/${items.length}): ${items[0].title}…`, async () => {
       const sequence = actSeq.current;
       const failed = [];
       const warnings = [];
       let succeeded = 0;
-      for (let i = 0; i < items.length; i++) {
+      let canceled = 0;
+      let i = 0;
+      while (i < items.length && !pauseAfterExport.current) {
         const item = items[i];
         setStatus(`Đang xuất danh sách chờ (${i + 1}/${items.length}): ${item.title}…`);
         try {
-          const result = await api.export(item.start, item.end, {}, 0, item.options);
-          succeeded++;
-          setQueue(prev => prev.filter(q => q.id !== item.id));
-          if (result.warning) warnings.push(`${item.title} — ${result.warning}`);
+          const output = await renderExport(item, 0);
+          if (sequence !== actSeq.current) return;
+          if (output) {
+            setQueue(prev => prev.filter(q => q.id !== item.id));
+            succeeded++;
+            setResult(exportResult(output, item));
+            setCompletedExports(prev => [...prev, { ...item, done: true, name: output.name }]);
+            if (output.warning) warnings.push(`${item.title} — ${output.warning}`);
+          } else {
+            canceled++;
+            break;
+          }
         } catch (err) {
           if (sequence !== actSeq.current) return;
-          if (/Chọn lại tệp nhạc/.test(err?.message || '')) {
-            setQueue(prev => prev.map(row => row.id === item.id ? { ...row, recordingMissing: true } : row));
-          }
+          const error = (err?.message || 'Không xuất được video.').replace(/^Error invoking remote method '[^']+': Error: /, '');
+          const missingRecording = /Chọn lại tệp nhạc/.test(error);
+          setQueue(prev => prev.map(row => row.id === item.id
+            ? { ...row, error, recordingMissing: missingRecording } : row));
+          if (missingRecording) break;
           failed.push(item.title);
           console.error('[queue] failed:', item.title, err);
         }
         if (sequence !== actSeq.current) return;
+        i++;
       }
       const summary = `Đã xuất ${succeeded}/${items.length} video.`;
-      setStatus([summary, failed.length ? `Lỗi: ${failed.join(', ')}.` : '', ...warnings].filter(Boolean).join(' '));
-      if (succeeded) setLibrary(await api.library());
+      setStatus([summary, pauseAfterExport.current ? 'Đã tạm dừng hàng đợi.' : '',
+        canceled ? `Đã hủy ${canceled} mục.` : '', failed.length ? `Lỗi: ${failed.join(', ')}.` : '', ...warnings].filter(Boolean).join(' '));
+      if (succeeded) {
+        setLibrary(await api.library());
+        refreshSyncState();
+      }
     });
   }
 
@@ -1877,7 +2152,9 @@ function App() {
   );
   const audioOnly = Boolean(segment?.youtubeId || segment?.recordingUrl || (segment?.source === 'local' && !recordingMissing)) &&
     !customLines.some(line => line.text.trim());
-  const exportBlocked = Boolean(segment?.isTourDemo) || busy || draggingRange || !validRange ||
+  const syncingExportRange = !audioOnly && gpuSyncState.status === 'syncing' &&
+    gpuSyncState.key === `${Number(start)}-${Number(end)}`;
+  const exportBlocked = Boolean(segment?.isTourDemo) || busy || draggingRange || !validRange || syncingExportRange ||
     (!audioOnly && (captionsStale || captionError || captions?.needsTranslation)) ||
     (recordingMissing && !canAutoResolveRecording);
   const canExportRemoteDraft = Boolean(segment && reopenedDraftSegment.current === segment &&
@@ -1887,6 +2164,7 @@ function App() {
   else if (busy) exportBlockedReason = 'Đang xử lý tác vụ khác.';
   else if (draggingRange) exportBlockedReason = 'Thả tay kéo để chốt đoạn xuất.';
   else if (!validRange) exportBlockedReason = rangeMessage;
+  else if (syncingExportRange) exportBlockedReason = 'Đang căn phụ đề cho đoạn xuất…';
   else if (!canExportRemoteDraft && exportBlocked) {
     exportBlockedReason = recordingMissing && !canAutoResolveRecording
       ? 'Cần bản thu để xuất video.' : 'Phụ đề hoặc bản dịch của đoạn này chưa sẵn sàng.';
@@ -1903,7 +2181,6 @@ function App() {
           ? fullLyrics.lines
           : (Array.isArray(segment?.lines) ? segment.lines : []));
     return rawCatalog
-      .filter(l => Boolean(l?.text?.trim()) || Boolean(l?.translation?.trim()) || Boolean(l?.isUserAdded))
       .map(l => ({
         id: l.id || '',
         time: Math.max(0, Math.round(((Number(l.time) || 0) + (Number(lyricOffset) || 0)) * 1000) / 1000),
@@ -1935,8 +2212,7 @@ function App() {
       return;
     }
 
-    const spanAlreadyCovered = hasMasterLyrics || isSpanCovered(first, last);
-    const needsCaptions = !spanAlreadyCovered && (captionsStale || (!captions && !excerpt.length));
+    const needsCaptions = !isSpanCovered(first, last) && !excerpt.some(line => line.text.trim());
     const untranslatedRows = originalVietnamese
       ? []
       : excerpt.filter(line => line.text.trim() && !line.manualTranslation && !line.translation.trim());
@@ -1954,19 +2230,19 @@ function App() {
     const revision = rangeRevision.current;
     const delayMs = hasUntranslatedInClip ? 35 : (automaticRange.current === null ? 55 : 260);
     const timer = setTimeout(() => {
-      if (pending.current || revision !== rangeRevision.current) return;
+      if (pending.current || captionRequest.current || window.__NLE_TRANSLATING__ ||
+          gpuSyncInFlightRef.current || revision !== rangeRevision.current) return;
       if (needsCaptions) {
         loadCaptions('auto', false);
       } else {
-        if (window.__NLE_TRANSLATING__) return;
         automaticRange.current = range;
+        lastUntranslatedSigRef.current = untranslatedSig;
         const reportBoth = msg => { setCaptionStatus(msg); setStatus(msg); };
         window.__NLE_TRANSLATING__ = true;
         window.dispatchEvent(new CustomEvent('nle-translate-state', { detail: { busy: true } }));
         translateRange(first, last, customLines, reportBoth, false, captions)
           .then(applied => {
             if (!applied || revision !== rangeRevision.current) return;
-            lastUntranslatedSigRef.current = untranslatedSig;
             setCaptionError(false);
             setCaptions(prev => ({
               ...(prev || { originalVietnamese: false }),
@@ -1988,12 +2264,12 @@ function App() {
       }
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [step, libraryView, busy, draggingRange, segment, fullLyrics, customLines, excerpt.length, captionError, start, end, captions, manualRange, recordingMissing, validRange]);
+  }, [step, libraryView, busy, draggingRange, segment, fullLyrics, fullRecording?.url, customLines, excerpt.length, captionError, start, end, captions, manualRange, recordingMissing, validRange]);
 
   useEffect(() => {
-    // Wait until audio (`clip?.url`) is ready so Step 1 startup & Gemini translation run with zero competition!
-    if (step !== 1 || libraryView || busy || segment?.isTourDemo || !clip?.url || clip?.streaming || !validRange || captionTask || draggingRange || recordingMissing) return;
-    if (!excerpt.length) return;
+    if (step !== 1 || libraryView || busy || segment?.isTourDemo || segment?.preparedLyrics ||
+        !fullRecording?.url || !validRange || captionTask || draggingRange || recordingMissing) return;
+    if (!excerpt.length || captions?.captionSource === 'whisper') return;
     if (hasHallucinationSpam(excerpt)) {
       automaticRange.current = null;
       setCustomLines([]);
@@ -2001,34 +2277,19 @@ function App() {
       return;
     }
     if (manualTimePinnedRef.current) return;
+    const words = excerpt.filter(line => line.text.trim());
+    if (!words.length || (captionsMatch && captions?.gpuAligned)) return;
     const rangeKey = `${Number(start)}-${Number(end)}`;
     if (gpuSyncRef.current === rangeKey) return;
-    // Prefer local decoded audio (`!clip.streaming`, ~0.25s); if only remote stream exists, wait 1.4s in case timeline.wav is finishing
     const waitMs = 650;
     const timer = setTimeout(() => {
-      if (gpuSyncRef.current !== rangeKey && !manualTimePinnedRef.current && !draggingRange && !captionTask) {
+      if (gpuSyncRef.current !== rangeKey && !manualTimePinnedRef.current &&
+          !pending.current && !captionRequest.current && !window.__NLE_TRANSLATING__) {
         runGpuSync(false);
       }
     }, waitMs);
     return () => clearTimeout(timer);
-  }, [step, libraryView, busy, clip?.url, clip?.streaming, validRange, start, end, excerpt.length, captionTask, draggingRange, recordingMissing]);
-
-  useEffect(() => {
-    const duration = fullDuration || (!recording ? segment?.duration : 0);
-    if (step !== 1 || libraryView || segment?.isTourDemo || recordingMissing || !(duration >= 1)) return;
-    let current = true;
-    api.timedLyrics(duration).then(data => {
-      if (!current) return;
-      setFullLyrics(data);
-      if (Array.isArray(data?.lines) && data.lines.some(l => l?.text?.trim())) {
-        recordCoveredSpan(0, Math.max(duration, 86400));
-        setCustomLines(prev => prev.some(l => l?.text?.trim()) ? prev : hydrateLinesWithMemory(makeLines(data.lines, nextLineId)));
-      }
-    }).catch(() => {
-      if (current) setFullLyrics(null);
-    });
-    return () => { current = false; };
-  }, [step, libraryView, fullDuration, timelineVersion, recordingMissing, recording, segment]);
+  }, [step, libraryView, busy, segment?.preparedLyrics, fullRecording?.url, validRange, start, end, excerpt, captionsMatch, captions?.captionSource, captions?.gpuAligned, captionTask, draggingRange, recordingMissing]);
 
   useEffect(() => {
     if (step !== 1) return;
@@ -2046,94 +2307,82 @@ function App() {
       activePlayer.current = 'full';
       player.current?.pause();
     }
-    if (activePlayer.current === 'full') setFullPosition(time);
+    if (activePlayer.current === 'full') {
+      const audio = fullPlayer.current;
+      const last = Number(end);
+      if (fullCutPlayback.current && audio && !audio.paused && time >= last) {
+        time = loopCut ? Number(start) : last;
+        if (!loopCut) audio.pause();
+        audio.currentTime = time;
+      }
+      requestedSongTime.current = time;
+      setFullPosition(time);
+    }
   }
 
+  const mediaClock = useMemo(() => clipClock(clip), [clip]);
   const songPosition = position * playbackSpeed;
-  const currentMark = () => fullPosition ?? player.current?.currentTime ?? (Number(start) + songPosition);
-  const clipDuration = Math.max((Number(end) - Number(start)) / playbackSpeed, 0);
-  const cutReady = Boolean(clip && validRange && !cutError);
+  const currentMark = () => {
+    const useFull = activePlayer.current === 'full';
+    const audio = useFull ? fullPlayer.current : player.current;
+    if (audio?.readyState > 0 && !audio.seeking && !audio.paused) {
+      return useFull ? audio.currentTime : toSongTime(mediaClock, audio.currentTime);
+    }
+    return requestedSongTime.current ?? fullPosition ?? (Number(start) + songPosition);
+  };
   const cutStart = Number(start);
   const cutEnd = Number(end);
-  const cutWidth = cutReady ? (cutEnd - cutStart) / clip.duration : 1;
+  const clipDuration = Math.max((cutEnd - cutStart) / playbackSpeed, 0);
+  const cutReady = Boolean(clip && validRange && !cutError && coversRange(mediaClock, cutStart, cutEnd));
 
-  function seekCut(time) {
-    const audio = player.current;
-    if (!audio || !cutReady || !cutLoaded) return;
-    activePlayer.current = 'clip';
-    setFullPosition(null);
-    fullPlayer.current?.pause();
-    audio.currentTime = Math.max(cutStart, Math.min(cutEnd, time));
-    setPosition((audio.currentTime - cutStart) / playbackSpeed);
+  function readCutClock(audio) {
+    if (!cutReady || activePlayer.current !== 'clip') return;
+    const absolute = Math.max(cutStart, Math.min(cutEnd, toSongTime(mediaClock, audio.currentTime)));
+    requestedSongTime.current = absolute;
+    setPosition((absolute - cutStart) / playbackSpeed);
   }
 
-  function toggleCut() {
-    const audio = player.current;
-    if (!audio || !cutReady) return;
-    if (!audio.paused) { audio.pause(); return; }
-    if (audio.currentTime < cutStart || audio.currentTime >= cutEnd - .02) seekCut(cutStart);
-    audio.play().catch(() => setCutError(true));
-  }
-
-  useEffect(() => {
-    if (player.current) player.current.volume = previewVolume;
-    if (fullPlayer.current) fullPlayer.current.volume = previewVolume;
-  }, [previewVolume, clip, fullDuration]);
-
-  useEffect(() => {
-    const audio = player.current;
-    if (!audio) return;
-    audio.playbackRate = playbackSpeed;
-    audio.volume = previewVolume;
-    if (!cutReady) { audio.pause(); return; }
-    if (audio.currentTime < cutStart || audio.currentTime >= cutEnd) audio.currentTime = cutStart;
-    setPosition((audio.currentTime - cutStart) / playbackSpeed);
-  }, [clip, cutReady, cutStart, cutEnd, playbackSpeed, step, libraryView]);
-
-  useEffect(() => {
-    if (!cutPlaying || !cutReady) return;
-    let frame;
-    function stopAtEnd() {
-      const audio = player.current;
-      if (!audio || audio.paused) return;
-      if (audio.currentTime >= cutEnd) {
-        if (loopCut) {
-          audio.currentTime = cutStart;
-          setPosition(0);
-          frame = requestAnimationFrame(stopAtEnd);
-        } else {
-          audio.pause();
-          audio.currentTime = cutEnd;
-          setPosition(clipDuration);
-        }
-      } else {
-        setPosition(Math.max(0, Math.min(clipDuration, (audio.currentTime - cutStart) / playbackSpeed)));
-        frame = requestAnimationFrame(stopAtEnd);
-      }
+  function finishCut(audio) {
+    if (loopCut) {
+      audio.currentTime = toMediaTime(mediaClock, cutStart);
+      if (audio.paused) audio.play().catch(() => setCutError(true));
+    } else {
+      audio.pause();
+      audio.currentTime = toMediaTime(mediaClock, cutEnd);
     }
-    frame = requestAnimationFrame(stopAtEnd);
-    return () => cancelAnimationFrame(frame);
-  }, [cutPlaying, cutReady, cutStart, cutEnd, clipDuration, loopCut, playbackSpeed]);
+    readCutClock(audio);
+  }
+
+  function watchCut(audio) {
+    if (!cutReady || activePlayer.current !== 'clip') return;
+    if (!audio.paused && toSongTime(mediaClock, audio.currentTime) >= cutEnd) finishCut(audio);
+    else readCutClock(audio);
+  }
+
+  useEffect(() => {
+    if (player.current) {
+      player.current.volume = previewVolume;
+      player.current.playbackRate = playbackSpeed / mediaClock.rate;
+      if (!cutReady) player.current.pause();
+    }
+    if (fullPlayer.current) fullPlayer.current.volume = previewVolume;
+  }, [previewVolume, clip, fullDuration, playbackSpeed, mediaClock, cutReady]);
 
   useEffect(() => {
     if (step !== 1 || libraryView || busy) return;
     function onKeyDown(event) {
       if (event.target?.closest?.('input, textarea, select, dialog, audio, .timeline-panel')) return;
-      if (event.code === 'Space') {
-        if (!player.current || !clip) return;
-        event.preventDefault();
-        toggleCut();
-      } else if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
-        if (!player.current || !clip) return;
+      if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
+        if (!player.current && !fullPlayer.current) return;
         event.preventDefault();
         const delta = event.code === 'ArrowRight' ? 1 : -1;
-        seekCut(player.current.currentTime + delta * playbackSpeed);
+        seekPreview(currentMark() + delta * playbackSpeed);
       } else if (event.key?.toLowerCase() === 'm') {
-        if (!clip || !excerpt.length) return;
+        if ((!player.current && !fullPlayer.current) || !excerpt.length) return;
         event.preventDefault();
         const target = excerpt[selectedLineIndex] || excerpt[0];
         if (!target) return;
-        const rawTime = Math.max(0, Math.round((Number(start) + position * playbackSpeed - lyricOffset) * 1000) / 1000);
+        const rawTime = Math.max(0, Math.round((currentMark() - lyricOffset) * 1000) / 1000);
         shiftSingleLine(target.id, rawTime);
         setSelectedLineIndex(prev => Math.min(excerpt.length - 1, prev + 1));
       } else if (event.key === '[') {
@@ -2151,17 +2400,20 @@ function App() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [step, libraryView, busy, clip, clipDuration, excerpt, selectedLineIndex, start, end, position, playbackSpeed, lyricOffset, lineUndo.length]);
+  }, [step, libraryView, busy, clip, cutReady, mediaClock, excerpt, selectedLineIndex, start, end, position, fullPosition, playbackSpeed, lyricOffset, lineUndo.length]);
 
   const playTime = fullPosition ?? (Number(start) + songPosition);
   const inSelection = playTime >= Number(start) && playTime < Number(end);
   const useFullLyrics = (!inSelection || !customLines.length) && Boolean(fullLyrics?.lines?.length);
   const playingLines = useFullLyrics ? fullLyrics.lines : customLines;
-  const lineTime = useFullLyrics ? time => time : shiftTime;
+  const lineTime = shiftTime;
   const currentIdx = playingLines.findLastIndex(line => lineTime(line.time) <= playTime + 0.000001);
   const playingLine = playingLines[currentIdx];
   const currentLine = playingLine?.text.trim() ? playingLine : null;
-  window.__nlePreviewClock = () => ({ time: playTime, lineId: currentLine?.id || '' });
+  window.__nlePreviewClock = () => ({
+    time: playTime, duration: fullDuration,
+    lineId: currentLine?.id || '', cueTime: currentLine ? lineTime(currentLine.time) : null
+  });
   const nextLine = playingLines[currentIdx + 1];
   const lineStart = currentLine ? lineTime(currentLine.time) : 0;
   const limit = useFullLyrics ? fullDuration : Number(end);
@@ -2171,16 +2423,17 @@ function App() {
   const clockUpper = Math.min(nextLine ? lineTime(nextLine.time) : Infinity, inSelection ? cutEnd : playTime < cutStart ? cutStart : Infinity);
 
   useLayoutEffect(() => {
-    if (!showSubtitleProgress || step !== 1 || libraryView) return;
+    if (step !== 1 || libraryView) return;
     const audio = usingFullPlayer ? fullPlayer.current : player.current;
-    const bar = sweepBar.current;
+    const bar = showSubtitleProgress ? sweepBar.current : null;
     let frame;
     let crossedBoundary = false;
     let waiting = false;
     const events = ['playing', 'pause', 'seeking', 'seeked', 'ratechange', 'ended', 'waiting', 'timeupdate'];
 
     function paint() {
-      const time = audio && audio.readyState > 0 ? audio.currentTime : cutStart;
+      const time = audio && audio.readyState > 0
+        ? (usingFullPlayer ? audio.currentTime : toSongTime(mediaClock, audio.currentTime)) : currentMark();
       if (bar) {
         const fill = Math.max(0, Math.min(1, (time - lineStart) / Math.max(.001, lineEnd - lineStart)));
         bar.style.transform = 'scaleX(' + fill + ')';
@@ -2189,8 +2442,8 @@ function App() {
       if (!outsideCue) crossedBoundary = false;
       if (audio && outsideCue && !crossedBoundary && activePlayer.current === (usingFullPlayer ? 'full' : 'clip')) {
         crossedBoundary = true;
-        if (usingFullPlayer) setFullPosition(time);
-        else setPosition(Math.max(0, Math.min(clipDuration, (time - cutStart) / playbackSpeed)));
+        if (usingFullPlayer) readFullClock(time, false);
+        else watchCut(audio);
       }
     }
 
@@ -2214,8 +2467,34 @@ function App() {
       cancelAnimationFrame(frame);
       events.forEach(event => audio?.removeEventListener(event, sync));
     };
-  }, [showSubtitleProgress, step, libraryView, clip, usingFullPlayer, currentLine, lineStart, lineEnd,
-    clockLower, clockUpper, cutStart, clipDuration, playbackSpeed]);
+  }, [showSubtitleProgress, step, libraryView, clip, fullRecording?.url, usingFullPlayer, currentLine, lineStart, lineEnd,
+    clockLower, clockUpper, cutStart, cutEnd, clipDuration, playbackSpeed, mediaClock, loopCut, cutReady]);
+  useEffect(() => {
+    const source = fullRecording?.recordingSource;
+    if (!source || !segment) return;
+    if ((segment.youtubeId || '') === source.youtubeId && (segment.recordingUrl || '') === source.recordingUrl) return;
+    rangeRevision.current++;
+    const preserveEditedLyrics = lyricsEdited.current && customLines.some(line => line.isUserAdded) ||
+      manualTimePinnedRef.current || lyricOffset !== 0;
+    coveredAudioSpans.current = [];
+    automaticRange.current = null;
+    gpuSyncRef.current = '';
+    clearClip();
+    setFullLyrics(null);
+    setCaptions(null);
+    setCaptionError(preserveEditedLyrics);
+    if (!preserveEditedLyrics) {
+      setCustomLines([]);
+      setLyricOffset(0);
+      setLineUndo([]);
+    }
+    setGpuSyncState({ key: '', status: 'idle', detail: '' });
+    setSegment(previous => ({ ...previous, ...source, lines: [], preparedLyrics: false }));
+    setStatus(preserveEditedLyrics
+      ? 'Đã chuyển bản thu và giữ lời bạn sửa. Hãy bấm Tự động khớp AI để căn lại mốc.'
+      : 'Đã chuyển bản thu. Đang nạp lời đúng với âm thanh hiện tại…');
+  }, [fullRecording, segment]);
+
   const showOriginal = useFullLyrics || subtitleMode === 'bilingual' || originalVietnamese;
 
   const videoTitle = file => file.name.replace(/(?: - (?:VHS|Tiktok Music|Tiktok))?(?: - co nhac)?\.mp4$/i, '');
@@ -2291,10 +2570,14 @@ function App() {
     setStatus('Đã lưu ảnh bìa: ' + (res.name || 'PNG'));
   });
   const tiktokCaption = editedTikTokCaption ?? makeTikTokCaption(displayTitle.trim() || segment?.title || '', displayArtist.trim() || segment?.artist || '');
-  const copyTikTokCaption = caption => {
-    navigator.clipboard.writeText(caption)
-      .then(() => setStatus('Đã chép mô tả TikTok.'))
+  const copyExportText = (text, message) =>
+    navigator.clipboard.writeText(text)
+      .then(() => setStatus(message))
       .catch(() => setStatus('Không chép được vào bộ nhớ tạm.'));
+  const copyTikTokCaption = caption => copyExportText(caption, 'Đã chép mô tả TikTok.');
+  const runOutputAction = async action => {
+    try { await action(); }
+    catch (error) { setStatus((error?.message || 'Không mở được tệp.').replace(/^Error invoking remote method '[^']+': Error: /, '')); }
   };
   const copyCaptionForFile = async file => {
     const raw = videoTitle(file);
@@ -2314,7 +2597,16 @@ function App() {
     resetRangeMode();
     const savedCaptionsMatch = d.captions?.captionRange?.[0] === Number(d.start) &&
       d.captions?.captionRange?.[1] === Number(d.end);
-    if (!d.captions || savedCaptionsMatch) automaticRange.current = JSON.stringify([Number(d.start), Number(d.end)]);
+    const draftLines = Array.isArray(d.customLines) ? d.customLines : d.segment?.lines || [];
+    const draftStart = Number(d.start);
+    const draftEnd = Number(d.end);
+    const draftHasLyrics = draftLines.some((line, index) => line.text?.trim() &&
+      line.time + (Number(d.lyricOffset) || 0) < draftEnd &&
+      (draftLines[index + 1]?.time ?? Infinity) + (Number(d.lyricOffset) || 0) > draftStart);
+    if (draftHasLyrics && (savedCaptionsMatch || !d.captions)) {
+      recordCoveredSpan(draftStart, draftEnd);
+      automaticRange.current = JSON.stringify([draftStart, draftEnd]);
+    }
     setCaptions(d.captions || null);
     setManualRange(d.manualRange === true);
     setRecording(d.recording);
@@ -2342,7 +2634,9 @@ function App() {
     setSaveSrt(Boolean(d.saveSrt));
     setSelectedLineIndex(0);
     lyricsEdited.current = Array.isArray(d.customLines);
-    setCustomLines(Array.isArray(d.customLines) ? d.customLines.map(l => ({ ...l, id: nextLineId() })) : makeLines(d.segment?.lines, nextLineId));
+    setCustomLines(draftLines.map(line => ({
+      ...line, id: nextLineId(), text: line.text ?? '', translation: line.translation ?? ''
+    })));
     navigate(1);
     setStatus('Đã mở lại bản nháp để chỉnh sửa.');
   });
@@ -2634,7 +2928,7 @@ function App() {
       </form>
       <nav className="inline-steps" aria-label="Các bước tạo video">
         {steps.map((label, index) => {
-          const canJump = index === 0 || (index === 1 && Boolean(segment)) || (index === 2 && Boolean(result));
+          const canJump = index !== 1 || Boolean(segment);
           const pillDisabled = index === 0 ? (busy && step === 2) : ((busy && !captionTask) || !canJump);
           return <button key={label} type="button" className="step-pill" data-workspace-goto={index}
             aria-current={!libraryView && index === step ? 'step' : undefined}
@@ -2807,15 +3101,25 @@ function App() {
         })}
       </section>}
       {!libraryView && step === 1 && <div className="detail preview">
-        {clip && <audio ref={player} className="sr" preload="auto" src={clip.url}
+        {clip && <audio key={clip.url} ref={player} className="sr" preload="auto" src={clip.url}
           onLoadedMetadata={event => {
             const audio = event.currentTarget;
+            const queued = playWhenLoaded.current;
             setCutError(false);
-            setCutLoaded(true);
-            const targetTime = cutStart + position * playbackSpeed;
-            if (targetTime >= cutStart && targetTime < cutEnd) audio.currentTime = targetTime;
-            else if (audio.currentTime < cutStart || audio.currentTime >= cutEnd) audio.currentTime = cutStart;
-            if (cutPlaying && audio.paused) audio.play().catch(() => {});
+            if (queued?.url !== clip.url) return;
+            if (queued.revision !== rangeRevision.current) {
+              playWhenLoaded.current = null;
+              return;
+            }
+            const target = currentMark();
+            const time = target >= cutStart && target < cutEnd ? target : cutStart;
+            playAt(audio, toMediaTime(mediaClock, time), playbackSpeed / mediaClock.rate).then(playing => {
+              if (!audio.isConnected || playWhenLoaded.current !== queued) return;
+              playWhenLoaded.current = null;
+              if (queued.revision !== rangeRevision.current) return;
+              setStatus(playing ? '' : 'Không phát được đoạn cắt. Hãy thử lại hoặc chọn bản thu khác.');
+              setCutError(!playing);
+            });
           }}
           onPlay={() => {
             setCutPlaying(true);
@@ -2824,39 +3128,41 @@ function App() {
             fullPlayer.current?.pause();
           }}
           onPause={() => setCutPlaying(false)}
-          onEnded={() => setCutPlaying(false)}
-          onTimeUpdate={event => {
-            const audio = event.currentTarget;
-            if (!cutReady) return;
-            if (audio.currentTime >= cutEnd && !audio.paused) {
-              if (loopCut) { audio.currentTime = cutStart; }
-              else { audio.pause(); audio.currentTime = cutEnd; }
-            }
-            setPosition(Math.max(0, Math.min(clipDuration, (audio.currentTime - cutStart) / playbackSpeed)));
+          onEnded={event => {
+            setCutPlaying(false);
+            if (cutReady && activePlayer.current === 'clip') finishCut(event.currentTarget);
           }}
-          onError={() => setCutError(true)} />}
+          onTimeUpdate={event => watchCut(event.currentTarget)}
+          onError={() => {
+            setCutError(true);
+            if (playWhenLoaded.current?.url === clip.url) {
+              playWhenLoaded.current = null;
+              setStatus('Không mở được đoạn âm thanh. Hãy thử lại hoặc chọn bản thu khác.');
+            }
+          }} />}
         <RecordingTimeline key={timelineVersion} demoUrl={segment?.isTourDemo ? (clip?.url || '') : ''} start={start} end={end} duration={fullDuration}
-          onDuration={setFullDuration} onRecording={setClip} onCommit={commitManualRange} onDragging={setDraggingRange}
+          onDuration={setFullDuration} recording={fullRecording} onRecording={setFullRecording} onCommit={commitManualRange} onDragging={setDraggingRange}
           disabled={rangeBusy} unavailable={recordingMissing} player={fullPlayer}
-          onClock={readFullClock} speed={playbackSpeed}
+          onClock={readFullClock} requestedSongTime={requestedSongTime} speed={playbackSpeed}
           visualizerAudio={cutPlaying ? player : fullPlayer}
           visualizerPlaying={cutPlaying || fullPlaying}
           fullPlaying={fullPlaying}
-          onFullPlaying={setFullPlaying}
+          onFullPlaying={setFullPlaying} onPlayWhole={() => { fullCutPlayback.current = false; }}
           volume={previewVolume}
           onVolume={setPreviewVolume}
           clipControls={<div className="clip-bar-controls">
-            <button type="button" className={'action mini clip-play-btn' + (cutPlaying ? ' primary' : '')} disabled={!cutReady || !cutLoaded} onClick={toggleCut}>
+            <button type="button" className={'action mini clip-play-btn' + (cutPlaying ? ' primary' : '')} disabled={recordingMissing || !validRange} onClick={() => window.__nleTogglePlayback()}>
               {cutPlaying ? '⏸ Tạm dừng' : '▶ Nghe đoạn cắt'}
             </button>
             <span className="clip-clock">{formatFixedMark(position)} / {formatFixedMark(clipDuration)}</span>
             <button type="button" className={'action mini loop-btn' + (loopCut ? ' is-on' : '')} onClick={() => setLoopCut(v => !v)} title="Tự phát lặp lại đoạn đang chọn">
               ⟳ Phát lặp lại
             </button>
-            {cutError && clip && <button type="button" className="action mini danger" onClick={() => { player.current?.load(); setCutError(false); }}>Thử lại</button>}
+            {cutError && clip && <button type="button" className="action mini danger" onClick={() => { player.current?.load(); setCutError(false); setStatus('Đang thử phát lại đoạn nhạc…'); }}>Thử lại</button>}
+            {cutError && <button type="button" className="action mini" disabled={busy || draggingRange} onClick={chooseRecording}>Đổi nguồn nhạc…</button>}
           </div>}>
           <button className="action mini" disabled={busy || draggingRange} onClick={chooseRecording}>Đổi nguồn nhạc…</button>
-          {segment.suggested && <button className="action mini" disabled={busy || draggingRange} onClick={useSuggestedRange}>
+          {segment.suggested && <button className="action mini" disabled={rangeBusy || draggingRange} onClick={() => window.__nleSmartChorusSuggest()}>
             Đoạn hay gợi ý · {formatTime(segment.start)}→{formatTime(segment.end)}
           </button>}
           {captionError && <button className="action mini warn-btn" disabled={busy || recordingMissing || draggingRange}
@@ -2866,7 +3172,7 @@ function App() {
         </RecordingTimeline>
         <div className="preview-art">
           <figure className={'poster theme-' + theme + (cutReady ? ' poster-clickable' : '')} data-sub-pos={subtitlePosition}
-            onClick={() => { if (cutReady && cutLoaded) toggleCut(); }} title="Bấm để Phát / Tạm dừng đoạn đang chọn" 
+            onClick={() => window.__nleTogglePlayback()} title="Bấm để Phát / Tạm dừng đoạn đang chọn"
             style={{ '--caption-font': fontFamilies.find(([id]) => id === fontFamily)?.[1] || 'Segoe UI',
               '--caption-size': (fontSize / 10.8) + 'cqi',
               '--original-size': (Math.round(fontSize * 46 / 61) / 10.8) + 'cqi' }}>
@@ -3007,12 +3313,12 @@ function App() {
               <div className="lyrics-sync" aria-label="Đồng bộ toàn bộ lời">
                 <strong>Đồng bộ toàn bộ lời</strong>
                 <button className="action mini" type="button" disabled={busy}
-                  onClick={() => setLyricOffset(prev => Math.round((prev - 0.5) * 1000) / 1000)}>-0.5s</button>
+                  onClick={() => window.__nleAdjustLyricOffset(-0.5)}>-0.5s</button>
                 <span className="secondary">Lệch: {lyricOffset > 0 ? '+' : ''}{lyricOffset}s</span>
                 <button className="action mini" type="button" disabled={busy}
-                  onClick={() => setLyricOffset(prev => Math.round((prev + 0.5) * 1000) / 1000)}>+0.5s</button>
+                  onClick={() => window.__nleAdjustLyricOffset(0.5)}>+0.5s</button>
                 <button className="action mini" type="button" disabled={busy || lyricOffset === 0}
-                  onClick={() => setLyricOffset(0)}>Đặt lại</button>
+                  onClick={() => window.__nleAdjustLyricOffset(0, true)}>Đặt lại</button>
               </div>
               <div className="lyrics-content-tools" role="group" aria-label="Nội dung phụ đề">
               <button className="action mini" type="button" disabled={busy} onClick={() => { setPasteText(''); pasteDialog.current?.showModal(); }}>Dán lời…</button>
@@ -3052,7 +3358,7 @@ function App() {
                 <div className="line-tools">
                   <button className="action mini" type="button" disabled={busy} title="Sớm hơn 0,1 giây" aria-label="Sớm hơn 0,1 giây" onClick={() => shiftSingleLine(line.id, Math.max(0, Math.round((line.time - 0.1) * 100) / 100))}>-0.1s</button>
                   <button className="action mini" type="button" disabled={busy} title="Muộn hơn 0,1 giây" aria-label="Muộn hơn 0,1 giây" onClick={() => shiftSingleLine(line.id, Math.round((line.time + 0.1) * 100) / 100)}>+0.1s</button>
-                  <button className="action mini" type="button" disabled={busy || !clip} title="Đặt thời điểm bắt đầu dòng theo vị trí đang phát" aria-label="Gán mốc đang phát"
+                  <button className="action mini" type="button" disabled={busy || (!clip && !fullRecording && fullPosition === null)} title="Đặt thời điểm bắt đầu dòng theo vị trí đang phát" aria-label="Gán mốc đang phát"
                     onClick={() => shiftSingleLine(line.id, currentMark() - lyricOffset)}>Chốt mốc</button>
                   <button className={'action mini' + (origLong || transLong ? ' warn-btn' : '')} type="button" disabled={busy}
                     title="Tách thành 2 câu theo ranh giới mệnh đề" aria-label="Tách câu" onClick={() => splitLine(line)}>Tách câu</button>
@@ -3078,6 +3384,7 @@ function App() {
                   value={line.translation}
                   onFocus={() => { setSelectedLineIndex(index); showLine(shiftTime(line.time)); }}
                   onChange={event => editLine(line.id, 'translation', event.target.value)} />
+                {line.translationUntranslated && <span className="line-warn">Chưa dịch được · cần rà lại</span>}
                 {transLong && <span className="line-warn">Câu dài ({line.translation.length})</span>}
               </div>}
             </div>;
@@ -3183,21 +3490,6 @@ function App() {
           </div>
         </section>
       </div>}
-      {!libraryView && step === 2 && <section>
-        {busy && <progress aria-label="Đang dựng video"/>}
-        {!busy && <div className="controls">
-          {result && <button className="action primary" onClick={() => act('', () => api.openVideo(result.name))}>Mở video</button>}
-          {result && <button className="action" type="button" onClick={() => saveCover({
-            title: result.title,
-            artist: result.artist,
-            theme: result.theme || theme,
-            backgroundImage: result.backgroundImage ?? backgroundImage,
-            outputName: (result.title || 'Tiktok Music') + ' - Bia.png'
-          })}>Lưu ảnh bìa (.png)</button>}
-          {result && <button className="action" type="button" onClick={() => copyTikTokCaption(result.tiktokCaption ?? makeTikTokCaption(result.title, result.artist))}>Chép lời đăng TikTok</button>}
-          <button className="action" onClick={() => navigate(1)}>Về chỉnh sửa video</button>
-        </div>}
-      </section>}
       <div className="status-bar">
         <p className={'status' + (busy && status ? ' is-busy-status' : '')} role="status">
           {busy && status && <span className="status-spin-ring" aria-hidden="true" />}
@@ -3210,6 +3502,28 @@ function App() {
         }}>Hủy</button>}
       </div>
     </section>
+    {!libraryView && step === 2 && <ExportHub
+          api={api} queue={queue} completed={completedExports} active={activeExport}
+          paused={queuePaused} busy={busy} status={status} result={result}
+          library={filteredLibrary.map(file => ({ ...file, title: videoTitle(file), hasAudio: /co nhac/i.test(file.name) }))}
+          libraryCount={library.length} filters={libraryFilters} query={libQuery} setQuery={setLibQuery}
+          filter={libFilter} setFilter={setLibFilter} runQueue={runQueue} togglePause={toggleExportPause}
+          stopExport={cancelExport} clearCompleted={() => setCompletedExports([])} relink={relinkQueueRecording}
+          remove={item => item.done
+            ? setCompletedExports(prev => prev.filter(row => row.id !== item.id))
+          : setQueue(prev => prev.filter(row => row.id !== item.id))}
+          openFile={name => runOutputAction(() => api.openVideo(name))}
+          revealFile={name => runOutputAction(() => api.revealVideo(name))}
+          openFolder={() => runOutputAction(() => api.openOutputFolder())}
+          openNotes={name => runOutputAction(() => api.openNotes(name))}
+          openDraft={openDraft} copyText={copyExportText} onError={setStatus}
+          saveCover={() => saveCover({
+            title: result.title,
+            artist: result.artist,
+            theme: result.theme || theme,
+            backgroundImage: result.backgroundImage ?? backgroundImage,
+            outputName: (result.title || 'Tiktok Music') + ' - Bia.png'
+          })} />}
     {playing && <section className="dock glass" aria-label="Trình phát video">
       <div className="dock-head">
         <span>{playing.title}</span>

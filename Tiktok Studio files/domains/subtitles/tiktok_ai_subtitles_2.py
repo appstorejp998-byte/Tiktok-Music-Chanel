@@ -133,7 +133,7 @@ def load_auto_captions(request, *, timed_only=False):
             result = caption_result(rows, start, end, "recording", rec_lang)
             result["contextLines"] = nearby_lyrics(request["recordingLines"], start, end,
                                                    {cue["time"] for cue in cues})
-            return result if timed_only else _inline_gpu_align_result(result, request)
+            return result
 
     is_local_source = request.get("source") == "local" or (bool(request.get("audio")) and not request.get("youtubeId"))
     resolved_vid = str(request.get("youtubeId") or "").strip()
@@ -142,39 +142,43 @@ def load_auto_captions(request, *, timed_only=False):
         if resolved_vid:
             request = {**request, "youtubeId": resolved_vid}
     has_video = bool(resolved_vid and not is_local_source)
+    timed_lookup_complete = bool(request.get("timedLookupComplete"))
+    lrclib_lookup_complete = bool(request.get("lrclibLookupComplete"))
 
-    if not is_local_source and request.get("title"):
-        for strict_dur in (True, False):
-            try:
-                res_lrc = load_caption_segment(request, "lrclib", match_duration=strict_dur)
-                if res_lrc and res_lrc.get("lines"):
-                    return res_lrc if timed_only else _inline_gpu_align_result(res_lrc, request)
-            except NoCaptionsError:
-                pass
+    if not timed_lookup_complete and not lrclib_lookup_complete and not is_local_source and request.get("title"):
+        try:
+            res_lrc = load_caption_segment(request, "lrclib", match_duration=True)
+            if res_lrc and res_lrc.get("lines"):
+                return res_lrc
+        except NoCaptionsError:
+            pass
 
-    if has_video:
+    if not timed_lookup_complete and has_video:
         try:
             res_yt = load_caption_segment(request, "youtube")
             if res_yt and res_yt.get("lines"):
-                return res_yt if timed_only else _inline_gpu_align_result(res_yt, request)
+                return res_yt
         except NoCaptionsError:
             pass
 
     extra_mv_desc = ""
-    if not is_local_source and request.get("title") and (is_vi_hint or not timed_only):
+    if not timed_lookup_complete and not is_local_source and request.get("title") and is_vi_hint:
         with TemporaryDirectory() as mv_tmp:
             mv_rows, mv_lang, extra_mv_desc = _find_mv_manual_vietnamese_rows(request, Path(mv_tmp))
             if mv_rows:
                 res_mv = caption_result(mv_rows, start, end, "youtube", mv_lang or ("vi" if is_vi_hint else ""))
                 if res_mv["lines"]:
-                    return res_mv if timed_only else _inline_gpu_align_result(res_mv, request)
+                    return res_mv
 
     if timed_only:
         raise NoCaptionsError("Chưa tìm thấy lời có mốc đáng tin cậy cho bản thu này.")
 
-    _fb_l, _fb_s, lrc_plain = _search_lrclib_fallback(
-        str(request.get("title") or ""), str(request.get("artist") or ""), float(request.get("duration") or 0)
-    )
+    lrc_plain = request.get("lrclibPlainLyrics") or ""
+    _fb_l = []
+    if not lrclib_lookup_complete:
+        _fb_l, _, lrc_plain = _search_lrclib_fallback(
+            str(request.get("title") or ""), str(request.get("artist") or ""), float(request.get("duration") or 0)
+        )
     if _fb_l:
         end_lim = float(request.get("duration") or 0) or (_fb_l[-1]["time"] + 5.0)
         fb_rows = [
@@ -202,24 +206,26 @@ def load_auto_captions(request, *, timed_only=False):
         try:
             res_auto_yt = load_caption_segment(req_enriched, "youtube_auto")
             if res_auto_yt and res_auto_yt.get("lines"):
-                return _inline_gpu_align_result(res_auto_yt, req_enriched)
+                return res_auto_yt
         except (NoCaptionsError, ValueError):
             pass
 
-    try:
-        res_w = load_caption_segment(req_enriched, "whisper")
-        if res_w and res_w.get("lines"):
-            return res_w
-    except (ImportError, RuntimeError, TimeoutError, NoCaptionsError, ValueError):
-        pass
+    if not request.get("skipAudioRecognition"):
+        try:
+            res_w = load_caption_segment(req_enriched, "whisper")
+            if res_w and res_w.get("lines"):
+                return res_w
+        except (ImportError, RuntimeError, TimeoutError, NoCaptionsError, ValueError, subprocess.SubprocessError):
+            pass
 
     if valid_gem_key:
-        try:
-            res_gem = load_caption_segment(req_enriched, "audio")
-            if res_gem and res_gem.get("lines"):
-                return _inline_gpu_align_result(res_gem, req_enriched)
-        except (NoCaptionsError, ValueError):
-            pass
+        if not request.get("skipAudioRecognition"):
+            try:
+                res_gem = load_caption_segment(req_enriched, "audio")
+                if res_gem and res_gem.get("lines"):
+                    return _inline_gpu_align_result(res_gem, req_enriched)
+            except (NoCaptionsError, ValueError):
+                pass
         if has_video:
             try:
                 res_vid = load_caption_segment(req_enriched, "video")
@@ -288,7 +294,9 @@ def load_caption_segment(request, mode, *, match_duration=False):
             elif not (req_w.get("cachedPreview") and Path(str(req_w["cachedPreview"])).is_file()):
                 clip_out = preview_audio({**req_w, "playbackSpeed": 1.0}, Path(temp) / "recognition.wav")["path"]
                 req_w["cachedPreview"] = clip_out
-            plain = fetch_plain_lrclib_lyrics(req_w) or str(req_w.get("descriptionLyrics") or "")
+            plain = str(req_w.get("descriptionLyrics") or "")
+            if not plain and not req_w.get("lrclibLookupComplete"):
+                plain = fetch_plain_lrclib_lyrics(req_w)
             if is_vi_hint and not is_vietnamese_text(plain):
                 plain = "\n".join(filter(None, [str(req_w.get("title") or "").strip(), plain])).strip()
             req_w["plainLyrics"] = plain
@@ -346,7 +354,10 @@ def caption_lines(rows, start, end, offset=0):
             continue
         first, last = round(max(start, first + offset), 3), round(min(end, last + offset), 3)
         if first < last:
+            text = re.sub(r"\[\s*(?:ca hát|đang hát|âm nhạc|nhạc|singing|music|applause|tiếng vỗ tay)\s*\]", " ", text, flags=re.I)
             text = simplified_lyrics(" ".join(text.split())[:1000])
+            if not text:
+                continue
             source_start = row["start"]
             if first not in intervals or source_start >= intervals[first][2]:
                 intervals[first] = (last, text, source_start)

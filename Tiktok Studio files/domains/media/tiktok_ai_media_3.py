@@ -65,9 +65,15 @@ def main():
     args = parser.parse_args()
     if args.preview_captions:
         request = json.load(sys.stdin)
-        captions = (load_auto_captions(request, timed_only=args.preview_captions == "timed")
-                    if args.preview_captions in ("auto", "timed")
-                    else load_caption_segment(request, args.preview_captions))
+        if args.preview_captions == "timed":
+            try:
+                captions = load_auto_captions(request, timed_only=True)
+            except NoCaptionsError:
+                captions = None
+        elif args.preview_captions == "auto":
+            captions = load_auto_captions(request)
+        else:
+            captions = load_caption_segment(request, args.preview_captions)
         print(json.dumps(captions))
         return
     actions = {
@@ -86,10 +92,12 @@ def main():
         print(json.dumps(search_results(sys.stdin.read().strip(), youtube_only=True), ensure_ascii=False))
         return
     if args.music_search:
-        query = sys.stdin.read().strip()
-        if query.startswith("{"):
-            query = json.loads(query).get("query")
-        print(json.dumps(music_search(query)))
+        raw = sys.stdin.read().strip()
+        request = json.loads(raw) if raw.startswith("{") else {"query": raw}
+        query = request.get("query")
+        def progress(rows):
+            print("SEARCH_PROGRESS " + json.dumps(rows), flush=True)
+        print(json.dumps(music_search(query, on_progress=progress if request.get("progressive") else None)))
         return
     if args.search_only:
         query = sys.stdin.read().strip()

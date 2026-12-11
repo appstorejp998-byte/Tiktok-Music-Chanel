@@ -1,6 +1,6 @@
 export function detectCurrentAppStageIndex() {
   try {
-    const btns = document.querySelectorAll('header button, .steps button, [aria-current="step"]');
+    const btns = document.querySelectorAll('header button, .steps button, main [aria-current="step"]');
     for (const b of btns) {
       if (!b.classList.contains('active') && b.getAttribute('aria-current') !== 'step') continue;
       const txt = (b.textContent || '').trim();
@@ -150,6 +150,8 @@ export function resolveTargetElement(targetKey) {
   }
 
   if (targetKey === 'publish_panel') {
+    const results = document.querySelector('#nle-step3-hub .nle-hub-col:nth-child(2)');
+    if (results && isVisibleRect(results.getBoundingClientRect())) return results;
     // On Step 3 (`3 - Xuất video`), spotlight the primary Step 3 export/output panel
     const step3Panel = findSectionByHeadingText(/đã xuất|kết quả|xuất video|danh sách chờ|tệp xuất|mp4|mở thư mục/i, 0.96);
     if (step3Panel) return step3Panel;

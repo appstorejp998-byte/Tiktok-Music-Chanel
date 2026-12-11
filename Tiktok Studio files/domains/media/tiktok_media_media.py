@@ -94,17 +94,29 @@ def download_youtube_recording(video_id, folder, run_youtube, *, timeout=35):
 
 def download_soundcloud_recording(url, folder, run_youtube, soundcloud_recording_url, soundcloud_format, *, timeout=45):
     url = soundcloud_recording_url(url)
-    result = run_youtube(
-        "--force-ipv4", "--no-playlist", "--max-filesize", "100M", "--format", soundcloud_format,
-        "--output", str(folder / "soundcloud.%(ext)s"),
-        "--print", "after_move:filepath", "--", url, timeout=timeout,
-    )
-    paths = result.stdout.strip().splitlines()
-    if not result.returncode and paths:
-        path = Path(paths[-1]).resolve()
-        if (path.parent == folder.resolve() and path.name.startswith("soundcloud.")
-                and path.is_file() and 0 < path.stat().st_size <= 100 * 1024 * 1024):
-            return path
+    for attempt in range(2):
+        try:
+            result = run_youtube(
+                "--force-ipv4", "--no-playlist", "--max-filesize", "100M", "--format", soundcloud_format,
+                "--retries", "1", "--fragment-retries", "1",
+                "--output", str(folder / "soundcloud.%(ext)s"),
+                "--print", "after_move:filepath", "--", url, timeout=timeout,
+            )
+        except Exception:
+            if attempt == 0:
+                import time
+                time.sleep(0.35)
+                continue
+            raise
+        paths = result.stdout.strip().splitlines()
+        if not result.returncode and paths:
+            path = Path(paths[-1]).resolve()
+            if (path.parent == folder.resolve() and path.name.startswith("soundcloud.")
+                    and path.is_file() and 0 < path.stat().st_size <= 100 * 1024 * 1024):
+                return path
+        if attempt == 0:
+            import time
+            time.sleep(0.35)
     raise ValueError("Không tải được bản đầy đủ từ SoundCloud. Hãy chọn bản thu khác hoặc tệp nhạc trên máy.")
 
 def recording_matches(entries, title, artist, end, duration, *, allow_music_video=False, duration_tolerance=16):
@@ -171,6 +183,8 @@ def recording_matches(entries, title, artist, end, duration, *, allow_music_vide
         dur_diff = abs(length - duration) if (duration and has_len) else 0
         from_isrc = bool(entry.get("_isrc"))
         is_bad = any(bad in label_full_norm and bad not in requested_lower for bad in _UNWANTED_VARIANTS)
+        if not duration and not from_isrc and not (title_ok and channel_ok and not is_bad):
+            continue
 
         score = 0
         if from_isrc:

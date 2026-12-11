@@ -252,9 +252,9 @@ def soundcloud_recording_url(value):
 
 def soundcloud_results(query, *, link=False):
     target = soundcloud_recording_url(query) if link else f"scsearch5:{query}"
-    data = fast_ytdlp_search(target, flat=False, timeout=7.5)
+    data = fast_ytdlp_search(target, flat=not link, timeout=7.5)
     if not isinstance(data, dict) and not link:
-        data = fast_ytdlp_search(target, flat=True, timeout=5.5)
+        data = fast_ytdlp_search(target, flat=False, timeout=5.5)
     if not isinstance(data, dict):
         if not link:
             return []

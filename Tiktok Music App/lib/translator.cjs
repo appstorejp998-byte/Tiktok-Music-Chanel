@@ -173,10 +173,12 @@ const GEMINI_MUSIC_SAFETY = [
 
 const NATIVE_LYRIC_GUIDE = [
   'Bạn là dịch giả lời bài hát chuyên nghiệp cho video nhạc song ngữ TikTok (Pop, Ballad, Indie, R&B, Country, Rock, Rap, C-Pop, J-Pop, K-Pop).',
-  'Mục tiêu: bản dịch tiếng Việt ĐÚNG Ý NGHĨA THẬT & ẨN DỤ 100%, mượt mà, giàu nhạc tính, tự nhiên như lời hát thật.',
+  'Mục tiêu: dịch đúng ý theo ngữ cảnh, giữ sắc thái và hình ảnh ẩn dụ, đồng thời dùng tiếng Việt tự nhiên, giàu cảm xúc. Không tự thêm nội dung nếu câu còn mơ hồ.',
   '1. ĐỌC MẠCH BÀI HÁT & GIẢI MÃ THÀNH NGỮ / LỐI NÓI NGƯỢC (CẤM DỊCH TỪNG CHỮ):',
   '- Đọc ngữ cảnh bài hát để nắm cốt truyện và cảm xúc thật.',
   '- Dịch đúng nghĩa bóng thực tế của thành ngữ, cụm động từ (phrasal verbs), tiếng lóng và lối nói ngược tiếng Anh (VD: "the last thing you need" = điều tệ nhất em chẳng nên tìm đến, KHÔNG dịch "điều cuối cùng em cần"; "wear your heart out" = tự làm trái tim mình kiệt sức).',
+  '- Giữ đúng chủ thể, đối tượng, phủ định và sắc thái. Không tự thêm tình tiết. Nếu chưa rõ đại từ hoặc cách hiểu, dùng câu trung tính thay vì đoán.',
+  '- Giữ nguyên tên riêng, địa danh và tên nghệ sĩ. Tiếng đệm/âm hát có thể giữ nguyên, không ép thành câu văn.',
   '2. KHỚP ĐÚNG TỪNG KHÓA DÒNG 1-1 (TUYỆT ĐỐI KHÔNG BỎ SÓT HAY GỘP MẤT KHÓA):',
   '- Mỗi khóa `L0`, `L1`... trong `translate_keys` là một mốc phụ đề riêng biệt. Khi câu vắt qua 2 dòng, hãy chia vế dịch tự nhiên cho CẢ 2 khóa, tuyệt đối không gộp vào 1 khóa rồi bỏ trống khóa kia.',
   '3. VĂN PHONG TỰ NHIÊN & XƯNG HÔ NHẤT QUÁN:',
@@ -585,6 +587,9 @@ async function universalFreeStanzaTranslateBatch(indices, cues) {
       missed.forEach((item, i) => { out.set(item.idx, recovered[i]); });
     }
   }
+  out.untranslatedIndices = new Set(todo
+    .filter(item => String(out.get(item.idx) || '').trim().toLocaleLowerCase() === item.core.trim().toLocaleLowerCase())
+    .map(item => item.idx));
   return out;
 }
 
@@ -912,6 +917,7 @@ async function nativeTranslateClip(start, end, swapPronouns = false, lyricOffset
 
     let engineLabel = '';
     let usedFreeBackup = false;
+    const untranslatedIndices = new Set();
     let dirtyCache = false;
     const chunkSize = 22;
 
@@ -987,6 +993,7 @@ async function nativeTranslateClip(start, end, swapPronouns = false, lyricOffset
         for (const [idx, tr] of stanzaMap.entries()) {
           cues[idx].translation = tr;
         }
+        for (const idx of stanzaMap.untranslatedIndices || []) untranslatedIndices.add(idx);
         usedFreeBackup = true;
       }
 
@@ -1022,6 +1029,7 @@ async function nativeTranslateClip(start, end, swapPronouns = false, lyricOffset
       if (stillMissing.length > 0) {
         const fillMap = await universalFreeStanzaTranslateBatch(stillMissing, cues);
         for (const [idx, tr] of fillMap.entries()) cues[idx].translation = tr;
+        for (const idx of fillMap.untranslatedIndices || []) untranslatedIndices.add(idx);
       }
       for (const repIdx of batch) {
         if (cues[repIdx].translation) {
@@ -1033,10 +1041,11 @@ async function nativeTranslateClip(start, end, swapPronouns = false, lyricOffset
     }
 
     if (dirtyCache) scheduleSavePersistentLineCache();
-    return cues.map(c => ({
+    return cues.map((c, idx) => ({
       time: c.time,
       text: c.translation,
       ...(usedFreeBackup ? { fallback: true } : {}),
+      ...(untranslatedIndices.has(idx) ? { untranslated: true } : {}),
       ...(engineLabel ? { engine: engineLabel } : {})
     }));
   })();

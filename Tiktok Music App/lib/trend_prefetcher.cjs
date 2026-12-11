@@ -166,6 +166,7 @@ function pumpQueue() {
     cwd: studioDir,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
+    env: { ...process.env, TIKTOK_RECORDING_CAPTION_CACHE: path.join(app.getPath('userData'), 'recording-captions-v2') },
   });
   child._currentItem = nextItem;
   state.activeChild = child;

@@ -162,7 +162,8 @@ export const isLineTooLong = text => {
   return rows.length > 2 || (rows.length === 1 ? rows[0].length > 74 : rows.some(r => r.length > 46));
 };
 export const makeLines = (lines = [], nextId) => lines.map(l => ({
-  id: nextId(), time: l.time, text: l.text ?? '', translation: '', manualTranslation: false
+  id: nextId(), time: l.time, text: l.text ?? '',
+  translation: l.translation ?? '', manualTranslation: l.manualTranslation === true
 }));
 
 export function Cover({ track }) {

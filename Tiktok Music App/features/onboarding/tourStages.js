@@ -2,7 +2,7 @@ export const TOUR_STAGES = [
   {
     id: 'home',
     badge: 'Màn hình 1',
-    label: '1 · Trang chủ & Chọn nhạc',
+    label: '1. Tìm bài hát',
     steps: [
       {
         target: 'search',
@@ -20,14 +20,14 @@ export const TOUR_STAGES = [
         target: 'discovery',
         title: 'Bắt trend nhanh từ Bảng xếp hạng',
         desc: 'Chưa biết làm bài gì? Chọn ngay các bài đang thịnh hành trên iTunes, Spotify, Billboard theo từng quốc gia bên dưới — bấm 1 chạm là chuyển thẳng sang màn hình cắt nhạc.',
-        tips: ['Bấm "Qua màn tiếp →" bên dưới: App sẽ mở sẵn bài mẫu "A Thousand Years" ở Màn hình 2!']
+        tips: ['Chuyển sang bước Chỉnh sửa video để xem ví dụ với bài “A Thousand Years”.']
       }
     ]
   },
   {
     id: 'editor',
     badge: 'Màn hình 2 (Ví dụ: A Thousand Years)',
-    label: '2 · Chỉnh sửa video',
+    label: '2. Chỉnh sửa video',
     steps: [
       {
         target: 'timeline',
@@ -51,29 +51,29 @@ export const TOUR_STAGES = [
         target: 'export_box',
         title: 'Chép lời đăng, Mốc giây & Xuất video MP4',
         desc: 'Cột bên phải tạo sẵn Lời đăng kèm Thẻ xu hướng (#) (#AThousandYears #ChristinaPerri) và Mốc giây chuẩn. Bấm "Thêm vào danh sách chờ" để gom xuất nhiều bài hoặc bấm "Xuất ngay" để xuất MP4 luôn.',
-        tips: ['Bấm "Qua màn tiếp →" để chuyển sang Màn hình 3 · Xuất video & Mẹo đăng TikTok!']
+        tips: ['Chuyển sang bước Xuất video để xem cách mở tệp và thêm nhạc trên TikTok.']
       }
     ]
   },
   {
     id: 'publish',
     badge: 'Màn hình 3 · Xuất video',
-    label: '3 · Đăng TikTok & AI Dịch',
+    label: '3. Xuất video',
     steps: [
       {
         target: 'publish_panel',
-        title: '2 Tệp MP4 xuất ra & Mẹo đăng TikTok không bao giờ tắt tiếng',
-        desc: 'Ở màn hình 3 - Xuất video, mỗi bài xuất sẵn 2 file MP4: bản "- co nhac.mp4" để xem/đăng Reels; riêng khi đăng TikTok nhạc bản quyền, hãy chọn bản không tiếng "- Tiktok.mp4" rồi ghép nhạc gốc trên TikTok.',
+        title: 'Xem video đã xuất và chuẩn bị đăng TikTok',
+        desc: 'Màn hình này hiển thị hàng đợi, video đã xuất và các tệp kết quả. Tùy chế độ xuất đã chọn, ứng dụng có thể tạo video có nhạc, video không tiếng để ghép nhạc gốc trên TikTok, cùng tệp ghi mốc thời gian.',
         tips: [
-          'Dùng tệp Mốc giây (.txt) để biết chính xác đoạn cắt bắt đầu từ giây thứ mấy (VD: 0:48.0)',
-          'Trên TikTok: bấm Thêm âm thanh → Tìm "A Thousand Years" → Kéo khớp đúng mốc 0:48 là khớp chữ 100%!'
+          'Mở tệp mốc (.txt) để xem thời điểm bắt đầu và kết thúc của đoạn nhạc trong bài gốc.',
+          'Nếu dùng video không tiếng, hãy thêm đúng bài nhạc trong TikTok và căn theo mốc hiển thị.'
         ]
       },
       {
         target: 'settings_btn',
-        title: 'Nâng cấp AI Dịch lời mượt như lời hát thật (30 giây)',
-        desc: 'App luôn dịch được ngay cả khi chưa cài khóa. Tuy nhiên, bạn nên gắn thêm 1 mã kết nối Gemini hoặc Groq miễn phí (14.400 lượt/ngày) trong mục Cài đặt để AI dịch ẩn dụ và xưng hô anh–em mượt nhất.',
-        tips: ['Chỉ cần dán lưu 1 lần duy nhất, tự động xoay vòng không lo giới hạn lượt miễn phí'],
+        title: 'Thiết lập dịch lời bằng AI',
+        desc: 'Ứng dụng có thể dùng dịch vụ dịch mặc định. Bạn cũng có thể thêm khóa Gemini hoặc Groq trong Cài đặt để dùng các dịch vụ AI này. Hạn mức tùy theo tài khoản và chính sách của nhà cung cấp.',
+        tips: ['Chỉ nhập khóa API từ tài khoản của bạn và kiểm tra hạn mức, điều khoản sử dụng của dịch vụ.'],
         showAiActions: true
       }
     ]

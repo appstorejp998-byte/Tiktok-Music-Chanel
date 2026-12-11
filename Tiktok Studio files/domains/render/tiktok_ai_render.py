@@ -143,6 +143,7 @@ def _render_video_files(data, folder, output, audio, audio_url, gui, auto_audio,
                            font_scale=font_scale, font_family=data.get("fontFamily"),
                            font_size=data.get("fontSize"), subtitle_position=subtitle_position,
                            show_subtitle_progress=data.get("showSubtitleProgress") is not False,
+                           report_export_progress=data.get("reportExportProgress", False),
                            first_cue_progress_start=data.get("firstCueProgressStart"),
                            theme=theme, background_image=background_image))
     with_audio = None
@@ -180,6 +181,8 @@ def _render_video_files(data, folder, output, audio, audio_url, gui, auto_audio,
             except (OSError, HTTPException, subprocess.TimeoutExpired):
                 audio_error = "Không tải được bản thu. Đã xuất bản không tiếng."
     if want_audio and (audio or prepared_audio) and audio_error is None:
+        if data.get("reportExportProgress"):
+            print('EXPORT_PROGRESS {"percent": 94, "stage": "mux"}', flush=True)
         try:
             if prepared_audio:
                 audio_clip = prepared_audio

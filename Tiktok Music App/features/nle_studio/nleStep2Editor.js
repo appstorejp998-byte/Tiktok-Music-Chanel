@@ -149,8 +149,7 @@
   function getFullTrackAudio() {
     const fullAud = document.querySelector('main .timeline-panel audio');
     if (fullAud && (fullAud.src || fullAud.currentSrc)) return fullAud;
-    const all = [...document.querySelectorAll('audio')].filter(el => el.src || el.currentSrc);
-    return all[all.length - 1] || all[0] || null;
+    return null;
   }
   function getActiveAudio() {
     const all = [...document.querySelectorAll('audio, video')].filter(el => el.src || el.currentSrc);
@@ -569,6 +568,9 @@
       });
 
       const volInp = tr.querySelector('#nle-tr-vol');
+      seekInp?.addEventListener('change', () => {
+        window.__nleSeekSeconds?.(Number(seekInp.value) * getEffectiveTotalDuration() / 1000, true);
+      });
       const curV = typeof window.__nleGetVolume === 'function' ? window.__nleGetVolume() : 0.9;
       if (volInp && Number.isFinite(curV)) volInp.value = String(Math.round(curV * 100));
       volInp?.addEventListener('input', () => {
@@ -656,7 +658,7 @@
         <button type="button" class="nle-sub-toolbtn" data-sact="add">${SVG.plus}<span>Thêm dòng</span></button>
         <button type="button" class="nle-sub-toolbtn" data-sact="align">${SVG.wand}<span>Tự động khớp AI</span></button>
         <button type="button" class="nle-sub-toolbtn" data-sact="trans">${SVG.translate}<span>Dịch Việt</span></button>
-        <button type="button" class="nle-sub-toolbtn" data-sact="sync">${SVG.sync}<span>Đồng bộ nhịp</span></button>
+        <button type="button" class="nle-sub-toolbtn" data-sact="sync" aria-expanded="false">${SVG.sync}<span>Chỉnh lệch phụ đề</span></button>
         <div class="nle-sub-search-box">
           ${SVG.search}
           <input type="search" id="nle-sub-search" placeholder="Tìm câu..." />
@@ -681,14 +683,15 @@
             syncBar = document.createElement('div');
             syncBar.id = 'nle-sync-offset-bar';
             syncBar.innerHTML = `
-              <span class="nle-sync-lbl">Đồng bộ nhịp toàn bài:</span>
+              <span class="nle-sync-lbl">Độ lệch toàn bài:</span>
               <button type="button" class="nle-nudge-btn" data-off="-0.5">-0.5s</button>
-              <button type="button" class="nle-nudge-btn" data-off="-0.1">-0.1s</button>
+              <button type="button" class="nle-nudge-btn" data-off="-0.1" title="Hiện tất cả lời sớm hơn 0,1 giây">Sớm 0,1s</button>
               <span class="nle-sync-readout" id="nle-sync-val">0.00s</span>
-              <button type="button" class="nle-nudge-btn" data-off="0.1">+0.1s</button>
+              <button type="button" class="nle-nudge-btn" data-off="0.1" title="Hiện tất cả lời muộn hơn 0,1 giây">Muộn 0,1s</button>
               <button type="button" class="nle-nudge-btn" data-off="0.5">+0.5s</button>
               <button type="button" class="nle-nudge-btn" data-off="reset">Đặt lại 0s</button>
-              <button type="button" class="nle-sub-toolbtn nle-ml-auto" data-off="snap">⚡ Căn khít đầu/cuối câu</button>
+              <button type="button" class="nle-sub-toolbtn" data-off="mark-all" title="Chọn câu, tua tới lúc câu bắt đầu, rồi bấm để dời toàn bộ lời theo câu đó">Gán câu vào mốc phát</button>
+              <button type="button" class="nle-sub-toolbtn" data-off="snap" title="Chỉnh đầu và cuối vùng cắt theo mốc phụ đề">Căn vùng cắt</button>
             `;
             const refreshOff = () => {
               const v = Number(window.__nleGetLyricOffset?.() || 0);
@@ -701,6 +704,7 @@
               const cmd = ob.dataset.off;
               if (cmd === 'reset') window.__nleAdjustLyricOffset?.(0, true);
               else if (cmd === 'snap') window.__nleSnapChorusToPhrases?.();
+              else if (cmd === 'mark-all') window.__nleAlignOffsetToSelectedLine?.();
               else window.__nleAdjustLyricOffset?.(Number(cmd), false);
               setTimeout(refreshOff, 25);
             });
@@ -710,6 +714,7 @@
             syncBar.classList.toggle('nle-hidden');
           }
           b.classList.toggle('is-active-tool', !syncBar.classList.contains('nle-hidden'));
+          b.setAttribute('aria-expanded', String(!syncBar.classList.contains('nle-hidden')));
         } else if (act === 'trans') {
           window.__nleTriggerTranslateNow?.();
         }
@@ -869,7 +874,7 @@
       return obj;
     });
     const fullCatalog = Array.isArray(window.__NLE_FULL_SUBS__) ? window.__NLE_FULL_SUBS__ : [];
-    if (fullCatalog.length > domRowsModel.length) {
+    if (fullCatalog.length) {
       return fullCatalog.map(item => {
         if (item.id && domRowsById.has(item.id)) return domRowsById.get(item.id);
         return { id: item.id || '', row: null, time: Number(item.time) || 0, text: String(item.text || item.translation || '').trim(), trans: String(item.translation || '').trim() };
@@ -936,7 +941,7 @@
           <label class="nle-form-lbl" for="nle-pref-format">Định dạng:</label>
           <select id="nle-pref-format" class="nle-form-ctrl" data-pref="format">
             <option value="mp4_h264_aac">MP4 (H.264 / AAC)</option>
-            <option value="mp4_nvenc">MP4 (H.264 NVENC RTX)</option>
+            <option value="mp4_nvenc">MP4 · Tăng tốc GPU NVIDIA</option>
           </select>
         </div>
         <div class="nle-form-row">
@@ -1080,6 +1085,8 @@
   // 4. CARD 4: 100% REAL-DATA INTERACTIVE TIMELINE CANVAS (ZERO HARDCODING!)
   // ============================================================================
   function getEffectiveTotalDuration() {
+    const duration = window.__nlePreviewClock?.().duration;
+    if (duration > 0) return duration;
     return Math.max(20, tlState.totalDur || 0, tlState.endSec || 0, tlState.subtitleEndSec);
   }
 
@@ -1112,7 +1119,7 @@
       topRow.innerHTML = `
         <span class="nle-timeline-title">Dòng thời gian & Cắt điệp khúc (Timeline)</span>
         <div class="nle-tl-actions-row">
-          <button type="button" class="nle-tl-pill-btn" data-tl="suggest" title="AI tự chọn đoạn điệp khúc cao trào">${SVG.bolt}<span>Điệp khúc gợi ý</span></button>
+          <button type="button" class="nle-tl-pill-btn" data-tl="suggest" title="Chọn đoạn điệp khúc dựa trên lời hoặc sóng nhạc">${SVG.bolt}<span>Điệp khúc gợi ý</span></button>
           <button type="button" class="nle-tl-pill-btn" data-tl="src" title="Đổi nguồn nhạc / bản thu khác">${SVG.musicSrc}<span>Nguồn nhạc</span></button>
           <button type="button" class="nle-hdr-sq-btn" data-tl="zout" title="Thu nhỏ toàn bài">−</button>
           <button type="button" class="nle-hdr-sq-btn" data-tl="zin" title="Phóng to vùng cắt">+</button>
@@ -1123,7 +1130,9 @@
         if (!b) return;
         const tlBtns = [...timelineSec.querySelectorAll('button')].filter(x => !x.closest('.nle-timeline-toprow'));
         if (b.dataset.tl === 'suggest') {
-          if (window.__nleSmartChorusSuggest) window.__nleSmartChorusSuggest(tlState.peaks);
+          const audio = getFullTrackAudio();
+          const src = audio?.currentSrc || audio?.src;
+          if (window.__nleSmartChorusSuggest) window.__nleSmartChorusSuggest(src && src === tlState.peaksSrc ? tlState.peaks : null);
           else tlBtns.find(x => /goi_y|ai_chon/.test(normAscii(x.textContent)))?.click();
         } else if (b.dataset.tl === 'src') {
           tlBtns.find(x => /nguon_nhac|ban_thu/.test(normAscii(x.textContent)))?.click();
@@ -1166,9 +1175,13 @@
         // Click on real subtitle block in bottom track -> jump to that lyric row & play from its timestamp!
         if (my >= rect.height - 32) {
           const hit = tlState.hitBlocks.find(b => mx >= b.x0 && mx <= b.x1);
-          if (hit && hit.item?.row) {
-            hit.item.row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            hit.item.row.querySelector('.nle-cell-tc')?.click();
+          if (hit) {
+            if (hit.item.row) {
+              hit.item.row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+              hit.item.row.querySelector('.nle-cell-tc')?.click();
+            } else {
+              window.__nleSeekSeconds?.(hit.item.time);
+            }
             return;
           }
         }
@@ -1240,15 +1253,18 @@
         scheduleTimelineDraw();
       }, { signal });
 
-      window.addEventListener('mouseup', () => {
+      window.addEventListener('mouseup', ev => {
         if (!cv.isConnected) return;
         if (tlState.draggingMode) {
+          const wasScrubbing = tlState.draggingMode === 'scrub';
           const wasRangeEdit = (tlState.draggingMode === 'left' || tlState.draggingMode === 'right' || tlState.draggingMode === 'window');
           tlState.draggingMode = '';
           if (wasRangeEdit) {
             pushChorusRangeToNative(timelineSec, tlState.startSec, tlState.endSec);
             tlState.playheadSec = tlState.startSec;
             window.__nleSeekSeconds?.(tlState.startSec);
+          } else if (wasScrubbing) {
+            window.__nleSeekSeconds?.(xToSec(ev.clientX), true);
           }
         }
       }, { signal });
@@ -1303,7 +1319,7 @@
     const viewport = getTimelineViewport();
     const playheadX = Math.round(((tlState.playheadSec - viewport.vStart) / viewport.visSpan) * W);
     const frame = [cv, W, H, dpr, viewport.vStart, viewport.visSpan, viewport.total, tlState.startSec,
-      tlState.endSec, tlState.peaks, tlState.peaksDecoding, tlState.subsModel, playheadX];
+      tlState.endSec, tlState.peaks, tlState.peaksDecoding, tlState.subsModel, playheadX, tlState.activeCueTime];
     if (previousDraw && frame.every((value, index) => value === previousDraw[index])) return;
     previousDraw = frame;
 
@@ -1442,11 +1458,12 @@
       for (let idx = 0; idx < subs.length; idx++) {
         const item = subs[idx];
         const t0 = item.time;
-        let nextTime = Math.min(total, t0 + 4.2);
+        if (!item.text) continue;
+        let nextTime = total;
         for (let k = idx + 1; k < subs.length; k++) {
-          if (subs[k].time > t0 + 0.06) { nextTime = subs[k].time; break; }
+          if (subs[k].time > t0) { nextTime = subs[k].time; break; }
         }
-        const t1 = Math.max(t0 + 0.22, Math.min(nextTime - 0.02, t0 + 9.5));
+        const t1 = Math.min(nextTime, total);
         if (t1 < vStart || t0 > vEnd) continue;
 
         const bx0 = Math.max(0, Math.round(secToX(t0)));
@@ -1455,7 +1472,7 @@
         if (bw < 2) continue;
 
         const inChorus = !hasChorus || (t1 > selStart && t0 < selEnd);
-        const isActive = Boolean(item.row?.classList.contains('is-playing-line')) || (tlState.playheadSec >= t0 - 0.05 && tlState.playheadSec < nextTime - 0.02);
+        const isActive = tlState.activeCueTime === t0;
 
         ctx.save();
         ctx.globalAlpha = inChorus ? 1.0 : 0.46;
@@ -1511,21 +1528,27 @@
       const timelineSec = document.querySelector('main [data-nle-timeline-dock="1"]');
       const aud = getActiveAudio();
       if (aud) {
-        decodeRealAudioFromElement(getFullTrackAudio() || aud);
-        if (Number.isFinite(aud.duration) && aud.duration > 3) tlState.totalDur = aud.duration;
-        if (tlState.loopEnabled && !aud.paused && tlState.endSec > tlState.startSec + 1 && aud.currentTime >= tlState.endSec) {
-          window.__nleSeekSeconds?.(tlState.startSec);
-        }
+        decodeRealAudioFromElement(getFullTrackAudio());
+        const fullAudio = getFullTrackAudio();
+        if (Number.isFinite(fullAudio?.duration) && fullAudio.duration > 0) tlState.totalDur = fullAudio.duration;
+
       }
       const clock = window.__nlePreviewClock?.();
       if (clock && !tlState.draggingMode) {
         if (Number.isFinite(clock.time)) tlState.playheadSec = clock.time;
+        tlState.activeCueTime = clock.cueTime;
         const nextRow = clock.lineId ? tlState.subsModel.find(line => line.id === clock.lineId)?.row : null;
         if (nextRow !== activeSubtitleRow) {
           activeSubtitleRow?.classList.remove('is-playing-line');
           nextRow?.classList.add('is-playing-line');
           activeSubtitleRow = nextRow;
         }
+      }
+      const offsetReadout = document.getElementById('nle-sync-val');
+      if (offsetReadout) {
+        const offset = Number(window.__nleGetLyricOffset?.() || 0);
+        const label = `${offset > 0 ? '+' : ''}${offset.toFixed(2)}s`;
+        if (offsetReadout.textContent !== label) offsetReadout.textContent = label;
       }
       const seekInp = document.getElementById('nle-preview-seek');
       if (seekInp && document.activeElement !== seekInp) {

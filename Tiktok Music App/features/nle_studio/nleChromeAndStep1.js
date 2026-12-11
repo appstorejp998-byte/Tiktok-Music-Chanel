@@ -43,9 +43,7 @@
 
   const state = (window.__NLE_STATE__ = window.__NLE_STATE__ || {
     step: 0,
-    forceStep3: false,
     market: 'VN',
-    expandedChartKind: '',
     artworkMap: {},
     artPending: new Set(),
     artQueueTimer: null,
@@ -63,7 +61,7 @@
     pfDone: 0,
     pfTotal: 0,
     pfCurrent: '',
-    projectTitle: 'A Thousand Years - Christina Perri',
+    projectTitle: 'Chưa chọn bài',
     clipRangeText: '[00:48.25 - 01:16.65] | 28.40s',
     prefs: {
       format: 'mp4_h264_aac',
@@ -110,13 +108,6 @@
     return null;
   }
 
-  function directChildOf(parent, node) {
-    if (!parent || !node) return null;
-    let cur = node;
-    while (cur && cur.parentElement && cur.parentElement !== parent) cur = cur.parentElement;
-    return (cur && cur.parentElement === parent) ? cur : null;
-  }
-
   function isPickActionLabel(text) {
     const a = normAscii(text);
     return a === 'chon' || a === 'chon_bai' || a === 'tim_ban_thu' || a === 'chon_nhac' || a === 'dung_bai';
@@ -125,11 +116,6 @@
   function isBuiltStatusLabel(text) {
     const a = normAscii(text);
     return a === 'da_dung' || a === 'da_lam' || a === 'da_xuat';
-  }
-
-  function isViewAllLabel(text) {
-    const a = normAscii(text);
-    return a === 'xem_tat_ca' || a === 'thu_gon' || a === 'xem_it_hon' || a.includes('quay_lai');
   }
 
   function findNativeHeader() {
@@ -197,7 +183,6 @@
     if (clean === state.lastSearchVal && Date.now() - state.lastSearchTs < 450) return;
     state.lastSearchVal = clean;
     state.lastSearchTs = Date.now();
-    state.forceStep3 = false;
 
     const nh = findNativeHeader();
     const nativeInp = nh?.querySelector('input[type="search"], input[type="text"], input:not([type])');
@@ -274,7 +259,6 @@
       `;
 
       hb.querySelector('#nle-brand-home')?.addEventListener('click', () => {
-        state.expandedChartKind = '';
         findHiddenFilterTab(document.querySelector('main'), 'tat_ca')?.click();
         switchNleStep(0);
       });
@@ -446,21 +430,13 @@
           <span class="nle-chip">Khóa phòng thu: ${lockTxt}</span>
         </div>
         <div class="nle-subbar-right">
-          <span class="nle-subbar-note">${state.prefs.resolution} · ${state.prefs.fps} FPS · NVENC</span>
+          <span class="nle-subbar-note">${state.prefs.resolution} · ${state.prefs.fps} FPS · Mã hóa bằng GPU</span>
         </div>
       `;
     }
   }
 
   function switchNleStep(targetIdx) {
-    if (targetIdx === 2) {
-      state.forceStep3 = true;
-      triggerNativeButton('xuat_video', findNativeHeader());
-      syncActiveStepAndWorkspace();
-      window.__nleRenderStep3Hub?.();
-      return;
-    }
-    state.forceStep3 = false;
     const target = findNativeHeader()?.querySelector(`[data-workspace-goto="${targetIdx}"]`);
     target?.click();
     syncActiveStepAndWorkspace();
@@ -468,11 +444,9 @@
 
   window.addEventListener('tiktok-tour-sync-stage', ev => {
     const stg = Number(ev?.detail?.stageIdx ?? -1);
-    state.forceStep3 = (stg === 2);
     setTimeout(() => {
       syncActiveStepAndWorkspace();
       if (stg === 1) window.__nleEnhanceStep2?.();
-      if (stg === 2) window.__nleRenderStep3Hub?.();
     }, 90);
   });
 
@@ -489,80 +463,6 @@
         }
       } catch {}
     }, 120);
-  }
-
-  function isInsideFilterToolbar(node, main) {
-    let cur = node;
-    for (let d = 0; d < 4 && cur && cur !== main; d++) {
-      const a = normAscii(cur.textContent || '');
-      if ((a.includes('tat_ca') || a.includes('an_bai_da_dung')) && !a.includes('xem_tat_ca') && !a.includes('thinh_hanh') && !a.includes('top_50')) {
-        return true;
-      }
-      cur = cur.parentElement;
-    }
-    return false;
-  }
-
-  function hasRealTracksOrChartMeta(col) {
-    if (!col) return false;
-    if (col.querySelector('li, img, [data-nle-track-row="1"]')) return true;
-    const a = normAscii(col.textContent || '');
-    return (
-      a.includes('xem_tat_ca') ||
-      a.includes('thu_gon') ||
-      a.includes('thinh_hanh') ||
-      a.includes('top_50') ||
-      a.includes('hot_100') ||
-      a.includes('dang_tai')
-    );
-  }
-
-  // Hides ALL native header titles, subtitles (including Billboard's `100 bài thịnh hành... Tuần...`), & native View All buttons!
-  function hideOnlyNativeColumnHeader(col, kind) {
-    const candidates = [...col.querySelectorAll('*')].filter(
-      el => !SVG_TAGS.has(el.tagName) && !el.closest('.nle-col-tophdr, [data-nle-track-row="1"], [data-nle-tracklist="1"]')
-    );
-
-    const hiddenNodes = [];
-    for (const el of candidates) {
-      // Never touch any container that holds song images, track rows, list items, or `#1` ranks!
-      if (el.querySelector('img, li, [data-nle-track-row="1"]')) continue;
-      const raw = (el.textContent || '').trim();
-      if (!raw || /#\d+/.test(raw)) continue;
-      const a = normAscii(raw);
-      if (a.includes('dang_tai')) continue;
-
-      const isTitleLeaf = el.children.length === 0 && !el.closest('button') && raw.toLowerCase() === kind;
-      const isSubtitleBlock = !el.querySelector('button') && raw.length <= 120 && (
-        a.includes('bai_hat_thinh_hanh') ||
-        a.includes('bai_thinh_hanh') ||
-        a.includes('spotify_top') ||
-        a.includes('cap_nhat_hang_ngay') ||
-        a.includes('billboard_us') ||
-        a.includes('hot_100')
-      );
-      const isViewAllBtn = el.tagName === 'BUTTON' && isViewAllLabel(raw);
-
-      if (isTitleLeaf || isSubtitleBlock || isViewAllBtn) {
-        el.setAttribute('data-nle-hide-hdr', '1');
-        hiddenNodes.push(el);
-      }
-    }
-
-    // Collapse pure-header wrapper ONLY when 100% of its children are tagged `data-nle-hide-hdr="1"`
-    for (let pass = 0; pass < 3; pass++) {
-      for (const node of hiddenNodes) {
-        const p = node?.parentElement;
-        if (p && p !== col && !p.classList.contains('nle-col-tophdr') && p.children.length > 0) {
-          const allKidsHidden = [...p.children].every(ch => ch.getAttribute('data-nle-hide-hdr') === '1');
-          if (allKidsHidden) p.setAttribute('data-nle-hide-hdr', '1');
-        }
-      }
-    }
-
-    return [...col.querySelectorAll('button')].find(
-      b => !b.closest('.nle-col-tophdr, [data-nle-track-row="1"]') && isViewAllLabel(b.textContent)
-    ) || null;
   }
 
   function containerHasMultipleSongs(container) {
@@ -760,81 +660,32 @@
   function enhanceLiveStep1Dom(main) {
     if (!main || state.step !== 0) return;
 
-    // 1. Charts-First Discovery
-    const candidates = { itunes: [], spotify: [], billboard: [] };
-    for (const el of main.querySelectorAll('h1, h2, h3, h4, strong, b, span, div')) {
-      if (el.children.length > 0) continue;
-      if (el.closest('button, .nle-col-tophdr, [data-nle-track-row="1"]')) continue;
-      const t = (el.textContent || '').trim().toLowerCase();
-      if ((t === 'itunes' || t === 'spotify' || t === 'billboard') && !isInsideFilterToolbar(el, main)) {
-        candidates[t].push(el);
-      }
-    }
-
-    const iNode = candidates.itunes[candidates.itunes.length - 1] || null;
-    const sNode = candidates.spotify[candidates.spotify.length - 1] || null;
-    const bNode = candidates.billboard[candidates.billboard.length - 1] || null;
-    const foundNodes = [['itunes', iNode], ['spotify', sNode], ['billboard', bNode]].filter(([, n]) => Boolean(n));
-
-    let chartsGrid = main.querySelector('[data-nle-charts-grid="1"]');
-    const colMap = new Map();
-
-    if (foundNodes.length >= 2) {
-      const grid = getLCA(foundNodes[0][1], foundNodes[1][1]);
-      if (grid && grid !== main) {
-        chartsGrid = grid;
-        chartsGrid.removeAttribute('data-nle-hide-legacy');
-        chartsGrid.setAttribute('data-nle-charts-grid', '1');
-        let anc = chartsGrid.parentElement;
-        while (anc && anc !== main) {
-          anc.removeAttribute('data-nle-hide-legacy');
-          anc.setAttribute('data-nle-step1-shell', '1');
-          anc = anc.parentElement;
-        }
-        for (const [k, node] of foundNodes) {
-          const col = directChildOf(chartsGrid, node);
-          if (col && hasRealTracksOrChartMeta(col)) {
-            col.removeAttribute('data-nle-hide-legacy');
-            col.setAttribute('data-nle-chart-col', k);
-            colMap.set(k, col);
-          }
-        }
-      }
-    } else if (foundNodes.length === 1) {
-      const [onlyKind, onlyNode] = foundNodes[0];
-      if (chartsGrid && chartsGrid.contains(onlyNode)) {
-        const col = directChildOf(chartsGrid, onlyNode);
-        if (col) {
-          col.removeAttribute('data-nle-hide-legacy');
-          col.setAttribute('data-nle-chart-col', onlyKind);
-          colMap.set(onlyKind, col);
-        }
-      } else {
-        let col = onlyNode.parentElement;
-        while (col && col.parentElement && col.parentElement !== main && !hasRealTracksOrChartMeta(col)) {
-          col = col.parentElement;
-        }
-        if (col && col.parentElement) {
-          chartsGrid = col.parentElement;
-          chartsGrid.removeAttribute('data-nle-hide-legacy');
-          chartsGrid.setAttribute('data-nle-charts-grid', '1');
-          let anc = chartsGrid.parentElement;
-          while (anc && anc !== main) {
-            anc.removeAttribute('data-nle-hide-legacy');
-            anc.setAttribute('data-nle-step1-shell', '1');
-            anc = anc.parentElement;
-          }
-          col.removeAttribute('data-nle-hide-legacy');
-          col.setAttribute('data-nle-chart-col', onlyKind);
-          colMap.set(onlyKind, col);
-        }
-      }
-    }
-
+    const chartsGrid = main.querySelector('.discovery-layout > .chart-sections');
+    const columns = new Map();
+    const expanded = Boolean(chartsGrid?.classList.contains('single-source'));
     if (chartsGrid) {
-      for (const existingCol of chartsGrid.querySelectorAll(':scope > [data-nle-chart-col]')) {
-        const k = existingCol.getAttribute('data-nle-chart-col');
-        if (k && !colMap.has(k)) colMap.set(k, existingCol);
+      chartsGrid.removeAttribute('data-nle-hide-legacy');
+      chartsGrid.setAttribute('data-nle-charts-grid', '1');
+      if (expanded) chartsGrid.setAttribute('data-nle-expanded-single', '1');
+      else chartsGrid.removeAttribute('data-nle-expanded-single');
+      let ancestor = chartsGrid.parentElement;
+      while (ancestor && ancestor !== main) {
+        ancestor.removeAttribute('data-nle-hide-legacy');
+        ancestor.setAttribute('data-nle-step1-shell', '1');
+        ancestor = ancestor.parentElement;
+      }
+      for (const panel of chartsGrid.querySelectorAll(':scope > .chart-panel[aria-labelledby]')) {
+        const source = panel.getAttribute('aria-labelledby').replace(/^discover-/, '');
+        panel.removeAttribute('data-nle-hide-legacy');
+        panel.setAttribute('data-nle-chart-col', source);
+        if (expanded) panel.setAttribute('data-nle-active-single', '1');
+        else panel.removeAttribute('data-nle-active-single');
+        const trackList = panel.querySelector(':scope > .chart-list');
+        if (trackList) {
+          trackList.removeAttribute('data-nle-hide-legacy');
+          trackList.setAttribute('data-nle-tracklist', '1');
+        }
+        columns.set(source, panel);
       }
     }
 
@@ -867,27 +718,6 @@
       }
     }
 
-    // 3. Full-Width Single-Chart Mode (`Xem tất cả`) vs 3-Column Mode
-    if (colMap.size === 1) {
-      state.expandedChartKind = [...colMap.keys()][0];
-    } else if (colMap.size >= 3 && !state.expandedChartKind) {
-      state.expandedChartKind = '';
-    }
-    const isExpandedSingle = Boolean(state.expandedChartKind && colMap.has(state.expandedChartKind));
-    if (chartsGrid) {
-      if (isExpandedSingle) {
-        chartsGrid.setAttribute('data-nle-expanded-single', '1');
-        for (const [k, cEl] of colMap.entries()) {
-          if (k === state.expandedChartKind) cEl.setAttribute('data-nle-active-single', '1');
-          else cEl.removeAttribute('data-nle-active-single');
-        }
-      } else {
-        chartsGrid.removeAttribute('data-nle-expanded-single');
-        for (const cEl of colMap.values()) cEl.removeAttribute('data-nle-active-single');
-      }
-    }
-
-    // 4. Mount Clean Sticky `.nle-col-tophdr` & Hide ALL Native Column Titles/Subtitles
     const mObj = MARKETS.find(x => x.code === state.market) || MARKETS[0];
     const colMeta = {
       itunes: { title: 'iTunes', sub: `iTunes Bài hát thịnh hành · ${mObj.label}` },
@@ -895,9 +725,10 @@
       billboard: { title: 'Billboard', sub: '100 bài thịnh hành Billboard · US' },
     };
 
-    for (const [kind, col] of colMap.entries()) {
+    for (const [kind, col] of columns) {
       if (!colMeta[kind]) continue;
-      hideOnlyNativeColumnHeader(col, kind);
+      const nativeHeader = col.querySelector(':scope > .chart-panel-head');
+      nativeHeader?.setAttribute('data-nle-hide-hdr', '1');
 
       let topHdr = col.querySelector('.nle-col-tophdr');
       if (!topHdr) {
@@ -911,31 +742,7 @@
           <button type="button" class="nle-col-viewall">Xem tất cả</button>
         `;
         topHdr.querySelector('.nle-col-viewall')?.addEventListener('click', () => {
-          const nativeBtnNow = [...col.querySelectorAll('button')].find(
-            b => !b.closest('.nle-col-tophdr, [data-nle-track-row="1"]') && isViewAllLabel(b.textContent)
-          );
-          if (state.expandedChartKind === kind) {
-            state.expandedChartKind = '';
-            const allBtn = findHiddenFilterTab(main, 'tat_ca');
-            if (allBtn) allBtn.click();
-            setTimeout(() => {
-              const btnAfter = [...col.querySelectorAll('button')].find(
-                b => !b.closest('.nle-col-tophdr, [data-nle-track-row="1"]') && isViewAllLabel(b.textContent)
-              );
-              if (btnAfter && normAscii(btnAfter.textContent) !== 'xem_tat_ca') {
-                btnAfter.click();
-              }
-              enhanceLiveStep1Dom(main);
-            }, 40);
-          } else {
-            state.expandedChartKind = kind;
-            if (nativeBtnNow && normAscii(nativeBtnNow.textContent) === 'xem_tat_ca') {
-              nativeBtnNow.click();
-            } else {
-              findHiddenFilterTab(main, kind)?.click();
-            }
-            setTimeout(() => enhanceLiveStep1Dom(main), 45);
-          }
+          col.querySelector(':scope > .chart-panel-head .chart-panel-actions button')?.click();
         });
         col.insertBefore(topHdr, col.firstChild);
       } else {
@@ -945,10 +752,10 @@
 
       const vaProxy = topHdr.querySelector('.nle-col-viewall');
       if (vaProxy) {
-        const showBack = state.expandedChartKind === kind;
-        const desiredText = showBack ? '← Thu gọn (Xem cả 3 BXH)' : 'Xem tất cả';
+        vaProxy.hidden = !nativeHeader?.querySelector('.chart-panel-actions button');
+        const desiredText = expanded ? '← Thu gọn (Xem cả 3 BXH)' : 'Xem tất cả';
         if (vaProxy.textContent !== desiredText) vaProxy.textContent = desiredText;
-        vaProxy.classList.toggle('is-expanded-back', showBack);
+        vaProxy.classList.toggle('is-expanded-back', expanded);
       }
     }
 
@@ -1018,8 +825,7 @@
     if (!main) return;
 
     for (const dlg of main.querySelectorAll('dialog[data-nle-hide-legacy]')) dlg.removeAttribute('data-nle-hide-legacy');
-    const nativeStep = Number(main.dataset.workspaceStep ?? 0);
-    const idx = state.forceStep3 || window.__TT_TOUR_STAGE3__ ? 2 : nativeStep;
+    const idx = Number(main.dataset.workspaceStep ?? 0);
     state.step = idx;
     document.documentElement.setAttribute('data-nle-step', String(idx));
 
@@ -1040,8 +846,6 @@
 
     if (idx === 0) {
       enhanceLiveStep1Dom(main);
-    } else if (idx === 2) {
-      window.__nleRenderStep3Hub?.();
     }
   }
 

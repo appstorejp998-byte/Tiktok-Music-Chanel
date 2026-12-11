@@ -81,6 +81,14 @@ def download_recording(url, destination):
             output.write(chunk)
 
 def download_youtube_recording(video_id, folder, *, timeout=35):
+    from domains.media.studio_track_lock import lookup_cached_audio_by_vid
+    cached = lookup_cached_audio_by_vid(video_id)
+    if cached:
+        destination = folder / f"recording-{video_id}{cached.suffix}"
+        try:
+            return Path(shutil.copy2(cached, destination))
+        except OSError:
+            pass
     return _download_youtube_recording(video_id, folder, run_youtube, timeout=timeout)
 
 def download_soundcloud_recording(url, folder, *, timeout=45):
@@ -129,12 +137,12 @@ def find_recording(title, artist, end, folder, duration=None, *, skip=(), allow_
         {"title": title, "artist": artist, "duration": duration}, groups[3] or [])
     videos = recording_matches(entries, title, artist, end, duration,
                                allow_music_video=allow_music_video)
-    audio_candidates = [(identifier, lengths[identifier]) for identifier in dict.fromkeys(youtube)]
+    audio_candidates = [(identifier, lengths.get(identifier)) for identifier in dict.fromkeys(youtube)]
     soundcloud_candidates = list({row["url"]: (row["url"], row["duration"]) for row in soundcloud
                                   if row["duration"] >= end}.values())
     candidates = [*audio_candidates[:1], *soundcloud_candidates[:1],
                   *audio_candidates[1:], *soundcloud_candidates[1:]]
-    candidates += [(identifier, lengths[identifier]) for identifier in dict.fromkeys(videos)
+    candidates += [(identifier, lengths.get(identifier)) for identifier in dict.fromkeys(videos)
                    if identifier not in youtube]
     candidates = [(key, length) for key, length in candidates if key not in skip][:3]
     for key, length in candidates:
@@ -155,9 +163,34 @@ def find_recording(title, artist, end, folder, duration=None, *, skip=(), allow_
     raise ValueError("Chưa tìm được đúng bản thu trên YouTube hoặc SoundCloud.")
 
 def preview_segment(request):
-    title, artist = localized_track(request)
+    from domains.media.studio_track_lock import lookup_cached_audio_by_vid
+
     video_id = request.get("youtubeId")
     recording_url = request.get("recordingUrl")
+    if video_id and not recording_url:
+        cached_audio = lookup_cached_audio_by_vid(video_id)
+        if cached_audio:
+            try:
+                bundle = json.loads((cached_audio.parent / "ready_bundle.json").read_text("utf-8"))
+                duration = float(bundle["duration"])
+                lines = bundle["lines"]
+                if (bundle["vid"] == video_id and Path(bundle["audioPath"]).resolve() == cached_audio.resolve()
+                        and 1 <= duration <= 86400 and isinstance(lines, list)
+                        and all(isinstance(line.get("text"), str) and 0 <= line["time"] < duration for line in lines)
+                        and any(line["text"].strip() for line in lines)):
+                    lines = sorted(lines, key=lambda line: line["time"])
+                    start, end, suggested = suggested_range(lines, duration)
+                    words = [line["text"] for line in lines if line["text"].strip()]
+                    return {"title": bundle.get("title") or request["title"],
+                            "artist": bundle.get("artist") or request["artist"],
+                            "start": start, "end": end, "duration": duration, "suggested": suggested,
+                            "lines": lines, "youtubeId": video_id, "recordingUrl": None,
+                            "originalVietnamese": sum(is_vietnamese_text(text) for text in words) >= max(1, len(words) // 3),
+                            "lyricsLookupVersion": 3, "preparedLyrics": True,
+                            "source": "https://www.youtube.com/watch?v=" + video_id, "poster": ""}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+    title, artist = localized_track(request)
     if recording_url:
         recording_url = soundcloud_recording_url(recording_url)
     duration = float(request.get("duration") or 0)
@@ -167,8 +200,9 @@ def preview_segment(request):
             duration = float(info["duration"])
     title, artist, duration, lines, source = fetch_lrclib_lines(
         title, artist, duration, video_id, match_duration=bool(recording_url), allow_slow_credit=False)
+    lrc_plain = ""
     if not any(line.get("text") for line in lines):
-        fb_lines, fb_src, _ = _search_lrclib_fallback(title, artist, duration)
+        fb_lines, fb_src, lrc_plain = _search_lrclib_fallback(title, artist, duration)
         if fb_lines:
             lines, source = fb_lines, fb_src
     if video_id:
@@ -191,6 +225,7 @@ def preview_segment(request):
             "duration": duration, "suggested": suggested, "lines": lines, "youtubeId": video_id,
             "recordingUrl": recording_url,
             "originalVietnamese": original_vietnamese, "lyricsLookupVersion": 3,
+            "lrclibPlainLyrics": lrc_plain,
             "source": source,
             "poster": ""}
 

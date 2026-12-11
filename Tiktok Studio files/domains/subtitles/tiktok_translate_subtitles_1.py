@@ -51,8 +51,11 @@ def _gtx_translate_single_py(text):
     core, suffix = (m.group(1).strip(), " " + m.group(2).strip()) if (m and _is_pure_vocal_or_symbol(m.group(2))) else (s, "")
     url = _GTX_API_URL + "?" + urlencode({"client": "gtx", "sl": "auto", "tl": "vi", "dt": "t", "q": core})
     req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urlopen(req, timeout=7) as resp:
-        data = json.load(resp)
+    try:
+        with urlopen(req, timeout=7) as resp:
+            data = json.load(resp)
+    except (HTTPError, URLError, OSError, TimeoutError, ValueError, json.JSONDecodeError):
+        return core + suffix
     segs = data[0] if isinstance(data, list) and data and isinstance(data[0], list) else []
     vi = "".join(str(p[0] or "") for p in segs if isinstance(p, list) and p).strip()
     vi = re.sub(r"\b(nói|tin|nghĩ|biết)\s+rằng\b", r"\1 là", vi, flags=re.I)
@@ -98,12 +101,7 @@ def _gemini_translate_batch(key, payload, batch_indices):
             raw = gemini_json(key, body)
             by_index.update(_extract_keyed_batch(raw, unique_reps, all_cues))
         except Exception:
-            for idx in unique_reps:
-                by_index[idx] = _gtx_translate_single_py(all_cues[idx].get("original", ""))
-
-        for idx in unique_reps:
-            if idx not in by_index and idx < len(all_cues):
-                by_index[idx] = _gtx_translate_single_py(all_cues[idx].get("original", ""))
+            pass
 
     for rep_i, fol_list in followers.items():
         if rep_i in by_index:
@@ -312,6 +310,7 @@ def translate_cues(context, cues, translations, folder, gemini_key=""):
             cue["translation"] = by_time[cue["time"]]
     indices = [index for index, cue in enumerate(cues) if not by_time.get(cue["time"])]
     missing = [cues[index] for index in indices]
+    used_fallback = False
     if missing:
         payload = translation_payload(cues, indices, context)
         result = None
@@ -321,13 +320,22 @@ def translate_cues(context, cues, translations, folder, gemini_key=""):
             except Exception:
                 result = None
         if not isinstance(result, list) or len(result) != len(missing) or any(not str(x or "").strip() for x in result):
-            # Universal zero-key fallback so MP4 export NEVER crashes even without Codex CLI or when Gemini fails!
+            used_fallback = True
             result = [_gtx_translate_single_py(cue["original"]) for cue in missing]
         for cue, translated in zip(missing, result):
             by_time[cue["time"]] = clean_vietnamese_lyric(translated) or cue["original"]
     for cue in cues:
         cue["translation"] = by_time[cue["time"]]
-    return [{"time": cue["time"], "text": cue["translation"]} for cue in cues]
+    output = []
+    for cue in cues:
+        item = {"time": cue["time"], "text": cue["translation"]}
+        if used_fallback:
+            item["fallback"] = True
+        if (not _is_pure_vocal_or_symbol(cue["original"]) and
+                normalized(cue["original"]) == normalized(cue["translation"])):
+            item["untranslated"] = True
+        output.append(item)
+    return output
 
 def clean_vietnamese_lyric(text):
     rows = []

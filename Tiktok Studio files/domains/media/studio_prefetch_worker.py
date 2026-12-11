@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from datetime import datetime
 import json
 import os
@@ -24,6 +25,32 @@ from domains.media.studio_track_lock import (
     resolve_turbo_cache_root,
 )
 from domains.align.bounded_chorus_lock import apply_bounded_lrc_window, snap_chorus_boundaries_to_phrases
+
+
+def _prepare_segment_captions(audio, title, artist, start, end, duration):
+    cache = os.environ.get("TIKTOK_RECORDING_CAPTION_CACHE")
+    if not cache or end - start < 1:
+        return 0
+    try:
+        with Path(audio).open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        output = Path(cache) / digest / f"{round(start * 1000)}-{round(end * 1000)}.json"
+        if output.is_file():
+            return len(json.loads(output.read_text("utf-8")).get("lines", []))
+        from tiktok_ai import load_caption_segment
+        result = load_caption_segment({
+            "audio": str(audio), "title": title, "artist": artist, "start": start, "end": end,
+            "duration": duration,
+        }, "whisper")
+        if not any(row.get("text", "").strip() for row in result["lines"]):
+            return 0
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
+        temporary.replace(output)
+        return len(result["lines"])
+    except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError):
+        return 0
 
 
 def _find_ytdlp_bin() -> str | None:
@@ -146,6 +173,9 @@ def prefetch_single_track(title: str, artist: str = "") -> dict:
             if ap.is_file() and ap.stat().st_size > 20000:
                 if b.get("vid"):
                     register_cached_audio(b["vid"], ap)
+                if not b.get("lines") and b.get("duration") and b.get("recommendedEnd"):
+                    _prepare_segment_captions(ap, title, artist, b.get("recommendedStart", 0),
+                                              b["recommendedEnd"], b["duration"])
                 _update_ready_index(cache_root, key, {"title": title, "artist": artist, "audioPath": str(ap), "readyAt": b.get("readyAt", "")})
                 return {"ok": True, "cached": True, "key": key, "audioPath": str(ap), "cacheDir": str(cache_root)}
         except Exception:
@@ -191,6 +221,8 @@ def prefetch_single_track(title: str, artist: str = "") -> dict:
         "readyAt": now_iso,
     }
     bundle_p.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), "utf-8")
+    if not aligned_lines:
+        _prepare_segment_captions(audio_p, title, artist, rec_s, rec_e, eff_dur)
     _update_ready_index(cache_root, key, {"title": title, "artist": artist, "vid": vid, "audioPath": str(audio_p), "linesCount": len(aligned_lines), "readyAt": now_iso})
     return {"ok": True, "cached": False, "key": key, "audioPath": str(audio_p), "linesCount": len(aligned_lines), "cacheDir": str(cache_root)}
 

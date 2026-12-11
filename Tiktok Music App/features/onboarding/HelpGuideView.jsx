@@ -412,9 +412,13 @@ export function HelpGuide({ busy }) {
           }} />
         : <div className="tour-subtle-backdrop" aria-hidden="true" onClick={() => setTourOpen(false)} />}
 
-      <aside className={'help-tour-card dock-' + dockPos} role="dialog" aria-label="Hướng dẫn tương tác từng bước">
-        <div className="tour-card-topbar">
-          <div className="tour-stage-pills" role="tablist" aria-label="Chọn màn hình hướng dẫn">
+      <aside className={'help-tour-card dock-' + dockPos} role="dialog" aria-labelledby="tour-step-title">
+        <div className="tour-card-heading">
+          <span>Hướng dẫn</span>
+          <button type="button" className="tour-close-btn" aria-label="Đóng hướng dẫn" title="Đóng (Esc)"
+            onClick={() => setTourOpen(false)}>✕</button>
+        </div>
+        <div className="tour-stage-pills" role="tablist" aria-label="Chọn màn hình hướng dẫn">
             {TOUR_STAGES.map((st, idx) => (
               <button key={st.id} type="button" role="tab" aria-selected={stageIdx === idx}
                 className={'tour-stage-pill' + (stageIdx === idx ? ' active' : '')}
@@ -422,24 +426,22 @@ export function HelpGuide({ busy }) {
                 {st.label}
               </button>
             ))}
-          </div>
-          <button type="button" className="tour-close-btn" aria-label="Đóng hướng dẫn" title="Đóng (Esc)"
-            onClick={() => setTourOpen(false)}>✕</button>
         </div>
 
         <div className="tour-step-meta">
           <span className="tour-step-counter">
-            {activeStage.badge} · Bước {stepIdx + 1}/{activeStage.steps.length}
+            Bước {stepIdx + 1}/{activeStage.steps.length}
           </span>
-          <div className="tour-progress-dots" aria-hidden="true">
+          <div className="tour-progress-dots" role="group" aria-label="Chọn bước hướng dẫn">
             {activeStage.steps.map((_, i) => (
-              <span key={i} className={'tour-dot' + (i === stepIdx ? ' active' : (i < stepIdx ? ' done' : ''))}
+              <button key={i} type="button" className={'tour-dot' + (i === stepIdx ? ' active' : (i < stepIdx ? ' done' : ''))}
+                aria-label={'Bước ' + (i + 1)} aria-current={i === stepIdx ? 'step' : undefined}
                 onClick={() => setStepIdx(i)} />
             ))}
           </div>
         </div>
 
-        <h3 className="tour-step-title">{activeStep.title}</h3>
+        <h3 id="tour-step-title" className="tour-step-title">{activeStep.title}</h3>
         <p className="tour-step-desc">{activeStep.desc}</p>
 
         {Array.isArray(activeStep.tips) && activeStep.tips.length > 0 && (
@@ -454,7 +456,7 @@ export function HelpGuide({ busy }) {
               ↗ Lấy mã kết nối Gemini
             </button>
             <button type="button" className="action mini" onClick={() => api.openHelpLink?.(GROQ_KEYS_URL)}>
-              ↗ Lấy khóa Groq (14.4k lượt/ngày)
+              ↗ Lấy khóa Groq (hạn mức theo tài khoản)
             </button>
             <button type="button" className="action mini primary" onClick={() => {
               setTourOpen(false);
@@ -479,7 +481,7 @@ export function HelpGuide({ busy }) {
               ← Trước
             </button>
             <button type="button" className="action mini primary" onClick={goNextStep}>
-              {isLastOverall ? '✓ Hoàn tất' : (stepIdx + 1 < activeStage.steps.length ? 'Tiếp theo →' : 'Qua màn tiếp →')}
+              {isLastOverall ? '✓ Hoàn tất' : (stepIdx + 1 < activeStage.steps.length ? 'Tiếp theo →' : 'Sang màn tiếp theo →')}
             </button>
           </div>
         </div>
@@ -560,11 +562,25 @@ export function HelpGuide({ busy }) {
                   <small>{diag.keyCount > 0 ? `Đang kích hoạt: ${diag.keySummary}` : 'Đang dùng cổng dịch miễn phí mặc định.'}</small>
                 </div>
               </div>
+              {diag.networkSources && <div className="sys-item">
+                <span className={'sys-dot ' + (Object.values(diag.networkSources).every(item => item.ok) ? 'ok' : 'warn')}>
+                  {Object.values(diag.networkSources).every(item => item.ok) ? '✓' : '•'}
+                </span>
+                <div>
+                  <strong>Kết nối nguồn nhạc trực tuyến</strong>
+                  <small>
+                    {Object.entries(diag.networkSources).map(([id, item]) =>
+                      `${id === 'lyrics' ? 'Lời' : id[0].toUpperCase() + id.slice(1)}: ${item.ok ? 'OK' : 'Bị chặn'}`
+                    ).join(' · ')}
+                  </small>
+                </div>
+              </div>}
             </div>}
           </div>
           <div className="guide-step-card">
             <b>Thư mục lưu Video MP4 xuất ra</b>
             <p className="secondary" style={{ wordBreak: 'break-all' }}>{diag?.outputDir || 'Đang đọc đường dẫn…'}</p>
+            <p className="secondary">Nếu nguồn nhạc bị chặn, hãy kiểm tra Windows Firewall cho phép Tiktok Music và Python truy cập Internet. Mạng công ty có thể cần cho phép YouTube, SoundCloud, Spotify và LRCLIB.</p>
             <div className="controls">
               <button type="button" className="action mini primary" onClick={changeOutputDir}>📁 Đổi thư mục lưu video…</button>
               <button type="button" className="action mini" onClick={() => api.openOutputFolder?.()}>↗ Mở thư mục hiện tại</button>
@@ -576,7 +592,7 @@ export function HelpGuide({ busy }) {
         {utilTab === 'update' && <div className="guide-cards">
           <div className="guide-step-card">
             <b>Phiên bản đang chạy: v{updInfo?.currentVersion || '1.0.0'} {updInfo?.isHotpatched ? '(Đã cập nhật nóng)' : '(Bản gốc)'}</b>
-            <p>Cập nhật tính năng & giao diện mới chỉ trong <strong>2 giây (~0.3 MB)</strong> mà không cần tải lại bộ cài lớn, giữ nguyên 100% mã kết nối AI và cài đặt.</p>
+            <p>Cập nhật tính năng và giao diện bằng gói cập nhật nhỏ, không cần tải lại toàn bộ bộ cài. Cài đặt và khóa AI hiện có được giữ lại.</p>
             <div className="controls" style={{ marginTop: '10px' }}>
               <button type="button" className="action mini primary" disabled={updBusy} onClick={() => triggerCheckUpdate()}>
                 {updBusy ? '⟳ Đang kiểm tra…' : '↻ Kiểm tra bản cập nhật trực tuyến'}

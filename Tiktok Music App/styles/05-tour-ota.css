@@ -65,7 +65,21 @@
   width: min(750px, calc(100% - 28px));
   max-height: min(86vh, 760px);
   padding: 20px 22px;
+  color: var(--nle-text);
+  background: var(--nle-bg-card);
+  border: 1px solid var(--nle-border);
+  border-radius: 10px;
 }
+
+.help-guide-dialog::backdrop { background: rgba(0, 0, 0, 0.48); }
+.help-guide-dialog .guide-step-card {
+  background: var(--nle-bg-input);
+  border-color: var(--nle-border);
+  border-radius: 8px;
+}
+.help-guide-dialog .guide-step-card > b, .help-guide-dialog .sys-head-row > b { color: var(--nle-text); }
+.help-guide-dialog .secondary { color: var(--nle-text-sub); }
+.help-guide-dialog .help-guide-tabs button.active { background: var(--nle-blue); color: #fff; }
 
 .help-guide-head {
   display: flex;
@@ -105,8 +119,8 @@
   gap: 10px;
   padding: 8px 10px;
   border-radius: 10px;
-  background: rgba(36, 31, 61, 0.45);
-  border: 1px solid rgba(196, 181, 253, 0.16);
+  background: var(--nle-bg-card);
+  border: 1px solid var(--nle-border);
 }
 
 .sys-item strong { display: block; font-size: 13px; }
@@ -129,17 +143,22 @@
 
 .sys-dot.err { background: rgba(244, 63, 94, 0.25); color: #fda4af; border: 1px solid rgba(251, 113, 133, 0.55); }
 
-/* === Tiktok Music v18: Interactive Multi-Step Spotlight Walkthrough (Viewport Portal v20) === */
+/* Keep the spotlight and guide in their own stacking context. */
+.tour-portal-root {
+  position: fixed;
+  inset: 0;
+  z-index: 7000;
+  isolation: isolate;
+  pointer-events: none;
+}
+
 .tour-spotlight-ring {
   position: fixed;
-  z-index: 9980;
-  border-radius: 14px;
+  z-index: 1;
+  border-radius: 8px;
   pointer-events: none;
-  border: 2px solid #38bdf8;
-  box-shadow:
-    0 0 0 9999px rgba(7, 5, 16, 0.62),
-    0 0 26px rgba(56, 189, 248, 0.78),
-    inset 0 0 14px rgba(56, 189, 248, 0.24);
+  border: 2px solid #60a5fa;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.38);
   transition: top 0.24s cubic-bezier(0.22, 1, 0.36, 1),
               left 0.24s cubic-bezier(0.22, 1, 0.36, 1),
               width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
@@ -149,24 +168,24 @@
 .tour-subtle-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 9979;
-  background: rgba(7, 5, 16, 0.45);
+  z-index: 1;
+  pointer-events: auto;
+  background: rgba(0, 0, 0, 0.38);
 }
 
-.help-tour-card {
+.tour-portal-root > .help-tour-card[role="dialog"] {
   position: fixed;
-  z-index: 9990;
-  width: min(450px, calc(100vw - 36px));
-  max-height: calc(100vh - 108px);
+  z-index: 2501 !important;
+  pointer-events: auto;
+  width: min(500px, calc(100vw - 36px));
+  max-height: calc(100vh - 116px);
   overflow-y: auto;
-  padding: 16px 18px;
-  border-radius: 18px;
-  background: linear-gradient(165deg, rgba(25, 20, 44, 0.97), rgba(15, 12, 28, 0.98));
-  border: 1px solid rgba(125, 211, 252, 0.52);
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72), 0 0 30px rgba(56, 189, 248, 0.22);
-  color: #f8fafc;
-  backdrop-filter: blur(16px);
-  transition: top 0.24s ease, bottom 0.24s ease, left 0.24s ease, right 0.24s ease;
+  padding: 18px;
+  border-radius: 10px;
+  background: var(--nle-bg-card);
+  border: 1px solid #3a3c46;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  color: var(--nle-text);
 }
 
 .help-tour-card.dock-bottom-right { bottom: 24px; right: 24px; }
@@ -177,28 +196,36 @@
 
 .help-tour-card.dock-top-right    { top: 86px; right: 24px; }
 
-.tour-card-topbar {
+.tour-card-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 11px;
+  margin-bottom: 12px;
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .tour-stage-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 4px;
+  background: var(--nle-bg-input);
+  border: 1px solid var(--nle-border);
+  border-radius: 8px;
 }
 
 .tour-stage-pill {
-  padding: 4px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  min-height: 34px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  font-size: 12px;
   font-weight: 600;
-  color: #cbd5e1;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--nle-text-sub);
+  background: transparent;
+  border: 1px solid transparent;
   cursor: pointer;
   transition: all 0.16s ease;
 }
@@ -209,8 +236,8 @@
 }
 
 .tour-stage-pill.active {
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.32), rgba(167, 139, 250, 0.36));
-  border-color: rgba(125, 211, 252, 0.72);
+  background: var(--nle-blue);
+  border-color: var(--nle-blue);
   color: #fff;
 }
 
@@ -255,6 +282,8 @@
 .tour-dot {
   width: 18px;
   height: 5px;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.16);
   cursor: pointer;
@@ -265,19 +294,19 @@
 
 .tour-dot.active {
   width: 28px;
-  background: linear-gradient(90deg, #38bdf8, #a78bfa);
+  background: #60a5fa;
 }
 
 .tour-step-title {
   margin: 0 0 6px;
-  font-size: 15.5px;
+  font-size: 18px;
   font-weight: 750;
-  color: #f0f9ff;
+  color: var(--nle-text);
 }
 
 .tour-step-desc {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.52;
   color: #cbd5e1;
 }
@@ -297,8 +326,8 @@
   margin: 9px 0 0;
   padding: 8px 10px 8px 24px;
   border-radius: 10px;
-  background: rgba(56, 189, 248, 0.08);
-  border: 1px solid rgba(125, 211, 252, 0.18);
+  background: var(--nle-bg-input);
+  border: 1px solid var(--nle-border);
   font-size: 12px;
   line-height: 1.45;
   color: #e0f2fe;
@@ -315,6 +344,7 @@
 
 .tour-card-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -348,4 +378,22 @@
   display: flex;
   gap: 7px;
   flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.help-tour-card .action.mini {
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 1px solid var(--nle-border);
+  border-radius: 6px;
+  background: var(--nle-bg-hover);
+  color: var(--nle-text);
+  box-shadow: none;
+}
+.help-tour-card .action.mini.primary { background: var(--nle-blue); border-color: var(--nle-blue); color: #fff; }
+.help-tour-card .action.mini.primary:hover:not(:disabled) { background: var(--nle-blue-hover); }
+.help-tour-card button:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-spotlight-ring, .tour-stage-pill, .tour-dot { transition: none; }
 }

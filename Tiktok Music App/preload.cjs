@@ -41,7 +41,12 @@
 // === END_TREND_PREFETCH_PRELOAD_V40 ===
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('tiktok', {
-  search: query => ipcRenderer.invoke('search', query),
+  search: (query, id) => ipcRenderer.invoke('search', query, id),
+  onSearchProgress: callback => {
+    const listen = (_event, data) => callback(data);
+    ipcRenderer.on('music-search-progress', listen);
+    return () => ipcRenderer.removeListener('music-search-progress', listen);
+  },
   suggestMusic: query => ipcRenderer.invoke('suggest-music', query),
   discover: source => ipcRenderer.invoke('discover', source),
   segment: track => ipcRenderer.invoke('segment', track),
@@ -56,13 +61,20 @@ contextBridge.exposeInMainWorld('tiktok', {
   pickClipCache: () => ipcRenderer.invoke('pick-clip-cache'),
   translate: (start, end, edits, swapPronouns, lyricOffset, customLines, captions) => ipcRenderer.invoke('translate', start, end, edits, swapPronouns, lyricOffset, customLines, captions),
   captions: (start, end, source) => ipcRenderer.invoke('captions', start, end, source),
-  alignCaptions: (start, end, customLines, forceTranscribe) => ipcRenderer.invoke('align-captions', start, end, customLines, forceTranscribe),
+  alignCaptions: (start, end, customLines, requestId) => ipcRenderer.invoke('align-captions', start, end, customLines, requestId),
+  captionSyncStatus: requestId => ipcRenderer.invoke('caption-sync-status', requestId),
   export: (start, end, edits, lyricOffset, options) => ipcRenderer.invoke('export', start, end, edits, lyricOffset, options),
+  onExportProgress: callback => {
+    const listen = (_event, data) => callback(data);
+    ipcRenderer.on('export-progress', listen);
+    return () => ipcRenderer.removeListener('export-progress', listen);
+  },
+  revealVideo: name => ipcRenderer.invoke('reveal-video', name),
   exportCover: payload => ipcRenderer.invoke('export-cover', payload),
   loadDraft: name => ipcRenderer.invoke('load-draft', name),
   resumeDraft: name => ipcRenderer.invoke('resume-draft', name),
   queueRecording: relink => ipcRenderer.invoke('queue-recording', relink),
-  cancelTask: () => ipcRenderer.invoke('cancel-task'),
+  cancelTask: keepCompleted => ipcRenderer.invoke('cancel-task', keepCompleted === true),
   geminiConfigured: () => ipcRenderer.invoke('gemini-configured'),
   saveGeminiKey: key => ipcRenderer.invoke('save-gemini-key', key),
   appendGeminiKey: key => ipcRenderer.invoke('append-gemini-key', key),

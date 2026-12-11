@@ -167,7 +167,7 @@ def spotify_link_candidates(track, collect):
     prioritized = youtube_matches[:2] + soundcloud_matches[:1] + youtube_matches[2:] + soundcloud_matches[1:]
     return list({row["url"]: row for row in prioritized}.values())[:3]
 
-def music_search(query):
+def music_search(query, on_progress=None):
     errors = {}
 
     def collect(source, lookup_tracks):
@@ -228,12 +228,18 @@ def music_search(query):
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = {source: pool.submit(search, query) for source, search in providers.items()}
         catalog_job = pool.submit(_catalog_canonical_hints, query)
-        groups = {source: relevant_music_tracks(collect(source, job.result), query)
-                  for source, job in jobs.items()}
-        catalog_hints = catalog_job.result()
+        from concurrent.futures import as_completed
+        groups = {}
+        sources_by_job = {job: source for source, job in jobs.items()}
+        for job in as_completed(sources_by_job):
+            source = sources_by_job[job]
+            tracks = relevant_music_tracks(collect(source, job.result), query)
+            groups[source] = tracks
+            if on_progress and tracks and source != "spotify":
+                on_progress(list(map(youtube_track, tracks)) if source == "youtube" else tracks)
 
         if len(groups["youtube"]) < 4:
-            followup_terms = list(catalog_hints)
+            followup_terms = list(catalog_job.result())
             if alt_clean_query and normalized(alt_clean_query) != normalized(query):
                 followup_terms.append(alt_clean_query)
             variant = search_variant(query)
@@ -241,18 +247,21 @@ def music_search(query):
                 followup_terms.append(variant)
 
             seen_yt = {v["youtubeId"] for v in groups["youtube"]}
-            for extra_term in dict.fromkeys(followup_terms):
-                if normalized(extra_term) == normalized(query):
-                    continue
-                extra_vids = collect("youtube", lambda t=extra_term: youtube_results(t, timeout=7))
+            extra_terms = [term for term in dict.fromkeys(followup_terms)
+                           if normalized(term) != normalized(query)][:2]
+            extra_jobs = {
+                pool.submit(youtube_results, term, timeout=7): term
+                for term in extra_terms
+            }
+            for extra_job in as_completed(extra_jobs):
+                extra_term = extra_jobs[extra_job]
+                extra_vids = collect("youtube", extra_job.result)
                 if extra_vids:
                     errors.pop("youtube", None)
-                for v in relevant_music_tracks(extra_vids, extra_term):
-                    if v["youtubeId"] not in seen_yt:
-                        seen_yt.add(v["youtubeId"])
-                        groups["youtube"].append(v)
-                if len(groups["youtube"]) >= 8:
-                    break
+                for video in relevant_music_tracks(extra_vids, extra_term):
+                    if video["youtubeId"] not in seen_yt:
+                        seen_yt.add(video["youtubeId"])
+                        groups["youtube"].append(video)
 
     if groups["youtube"]:
         errors.pop("youtube", None)

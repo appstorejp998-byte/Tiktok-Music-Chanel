@@ -78,6 +78,19 @@ function resolveBundledStudioDir() {
 
 const outputFolderPrefFile = () => require('node:path').join(require('electron').app.getPath('userData'), 'output-folder.txt');
 
+function cleanupTemporaryWorkspaces() {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  try {
+    for (const entry of fs.readdirSync(os.tmpdir(), { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^tiktok-music-(?:queue-)?/.test(entry.name)) continue;
+      const full = path.join(os.tmpdir(), entry.name);
+      try {
+        if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
+      } catch {}
+    }
+  } catch {}
+}
+
 function resolveOutputDir() {
   try {
     const custom = require('node:fs').readFileSync(outputFolderPrefFile(), 'utf8').trim();
@@ -86,12 +99,8 @@ function resolveOutputDir() {
   if (!require('electron').app.isPackaged) {
     return require('node:path').join(devProjectRoot, 'Video Tiktok');
   }
-  const exeDir = require('node:path').dirname(process.execPath);
-  const inProtectedDir = /^(?:[A-Za-z]:\\(?:Program Files|Program Files \(x86\)|Windows)\b)/i.test(exeDir);
-  if (!inProtectedDir) {
-    const portableOut = require('node:path').join(exeDir, 'Video Tiktok');
-    if (isWritableDirectory(portableOut)) return portableOut;
-  }
+  // Keep generated media outside the app folder so installers and runtime
+  // folders can remain read-only without blocking normal exports.
   const userVideos = require('electron').app.getPath('videos') || require('electron').app.getPath('documents') || require('electron').app.getPath('userData');
   const fallbackOut = require('node:path').join(userVideos, 'Tiktok Music Videos');
   try { require('node:fs').mkdirSync(fallbackOut, { recursive: true }); } catch {}
@@ -276,7 +285,6 @@ function readQueueRecording(token) {
 let timelineRevision = 0;
 let currentPreview;
 let verifiedSpotifySegment;
-let recentMusicSearch;
 let cacheId;
 let busy = false;
 let busyGen = 0;
@@ -285,11 +293,12 @@ const activeChildren = new Set();
 let activeSpotifyLyrics;
 let processAbort = null;
 let timelineJob;
+let playbackPreview;
 let timelineAbort = null;
 let timedLyricsAbort = null;
 let streamUrlJob = null;
 let streamUrlAbort = null;
-let alignAbort = null;
+let alignmentJob = null;
 let lastStreamUrl = '';
 let timedLyrics;
 const posterCache = new Map();
@@ -341,7 +350,11 @@ function killChild(child) {
   } catch {}
 }
 
-function cancelActiveTask() {
+function cancelActiveTask(keepCompleted = false) {
+  if (!keepCompleted || !playbackPreview?.completed) {
+    playbackPreview?.controller.abort(new Error('Đã hủy chuẩn bị âm thanh.'));
+    playbackPreview = null;
+  }
   busyGen++;
   timelineRevision++;
   busy = false;
@@ -351,15 +364,14 @@ function cancelActiveTask() {
   processAbort = null;
   timelineAbort?.abort(new Error('Đã hủy tải sóng nhạc.'));
   timelineAbort = null;
-  timelineJob = null;
+  if (!keepCompleted || !timelineJob?.completed) timelineJob = null;
   timedLyricsAbort?.abort(new Error('Đã hủy tải lời.'));
   timedLyricsAbort = null;
-  timedLyrics = null;
+  if (!keepCompleted || !timedLyrics?.completed) timedLyrics = null;
   streamUrlAbort?.abort(new Error('Đã hủy luồng nhạc.'));
   streamUrlAbort = null;
   streamUrlJob = null;
-  alignAbort?.abort(new Error('Đã hủy căn khớp.'));
-  alignAbort = null;
+  cancelCaptionAlignment('Đã hủy căn khớp.');
   if (activeChild) {
     activeChild._cancelled = true;
     killActiveChild();
@@ -371,16 +383,19 @@ function cancelActiveTask() {
   }
 }
 
-function run(mode, input, argument, background = false, signal) {
+function run(mode, input, argument, background = false, signal, onProgress) {
   const timeout = mode === 'preview-export' ? 12 * 60 * 1000 :
     mode === 'preview-translate' ? 110 * 1000 :
-    mode === 'preview-captions' ? 150 * 1000 : 140 * 1000;
+    mode === 'preview-captions' ? 150 * 1000 :
+    mode === 'align-cpu' ? 100 * 1000 : 140 * 1000;
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const script = mode === 'timeline-waveform' ? timelineScript : mode === 'poster-background' ? posterScript : null;
     const command = script
       ? ['-B', '-c', script]
-      : ['-B', path.join(engine, 'tiktok_ai.py'), '--' + mode];
+      : mode === 'align-cpu'
+        ? ['-B', path.join(engine, 'tiktok_align.py'), '--manual-align-worker', '--ffmpeg', runtimeBootstrap.getFfmpegBin() || 'ffmpeg']
+        : ['-B', path.join(engine, 'tiktok_ai.py'), '--' + mode];
     if (argument) command.push(argument);
     const debugInput = ['resolve-recording', 'music-search', 'preview-export', 'preview-translate', 'preview-captions'].includes(mode);
     if (debugInput) console.info(`[engine] start mode=${mode} argv=${JSON.stringify(command.slice(2))} stdinBytes=${Buffer.byteLength(input || '', 'utf8')}`);
@@ -405,7 +420,21 @@ function run(mode, input, argument, background = false, signal) {
         reject(new Error('Tác vụ hết thời gian chờ.'));
       }
     }, timeout);
-    child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
+    let progressBuffer = '';
+    child.stdout.setEncoding('utf8').on('data', data => {
+      if (!onProgress && mode !== 'preview-export') { stdout += data; return; }
+      progressBuffer += data;
+      let newline;
+      while ((newline = progressBuffer.indexOf('\n')) !== -1) {
+        const line = progressBuffer.slice(0, newline);
+        progressBuffer = progressBuffer.slice(newline + 1);
+        if (line.startsWith('SEARCH_PROGRESS ') || line.startsWith('EXPORT_PROGRESS ')) {
+          try { onProgress?.(JSON.parse(line.slice(16))); } catch {}
+        } else {
+          stdout += line + '\n';
+        }
+      }
+    });
     child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
     child.stdin.on('error', () => {});
     child.once('error', err => {
@@ -429,7 +458,7 @@ function run(mode, input, argument, background = false, signal) {
       if (child._timedOut) return;
       if (debugInput) console.info(`[engine] close mode=${mode} code=${code} stdoutBytes=${Buffer.byteLength(stdout, 'utf8')} stderr=${JSON.stringify(stderr.trim().slice(-1000))}`);
       if (code !== 0) return reject(new Error(stderr.trim().split('\n').at(-1) || 'Tác vụ Python thất bại.'));
-      try { resolve(JSON.parse(stdout)); }
+      try { resolve(JSON.parse(stdout + progressBuffer)); }
       catch { reject(new Error('Công cụ xử lý trả dữ liệu không hợp lệ.')); }
     });
     child.stdin.end(input, 'utf8');
@@ -437,24 +466,6 @@ function run(mode, input, argument, background = false, signal) {
 }
 
 function handle(name, callback) {
-  const _origFn39 = callback;
-  if (/align/i.test(String(name))) {
-    callback = async (..._a) => {
-      try {
-        return await Promise.race([
-          Promise.resolve(_origFn39(..._a)),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('ALIGN_IPC_TIMEOUT')), 18000))
-        ]);
-      } catch (_e) {
-        try { if (typeof killGpuDaemon === 'function') killGpuDaemon(); } catch {}
-        const _pl = _a.find(x => x && typeof x === 'object' && Array.isArray(x.lines)) || _a[0];
-        if (_pl && Array.isArray(_pl.lines)) {
-          return await _runFastDspAlignFallback(engine, typeof getActivePythonBin !== 'undefined' ? getActivePythonBin : 'python', _pl);
-        }
-        throw _e;
-      }
-    };
-  }
   ipcMain.handle(name, (event, ...args) => {
     if (event.senderFrame?.url !== page || event.sender !== window.webContents) throw new Error('Nguồn yêu cầu không hợp lệ.');
     return callback(...args);
@@ -473,8 +484,14 @@ const validSpotifyCredentials = credentials => [credentials?.clientId, credentia
   value => typeof value === 'string' && /^[\x21-\x7e]{1,512}$/.test(value) && !value.includes(':')
 );
 
+function alignmentDaemonInfoPath() {
+  const scope = createHash('sha256').update(JSON.stringify([app.getPath('userData'), app.getVersion(), engine])).digest('hex').slice(0, 16);
+  return path.join(os.tmpdir(), 'tiktok-align-' + scope + '.json');
+}
+
 function engineEnvironment(mode) {
   const env = { ...process.env, PYTHONUTF8: '1', TIKTOK_OUTPUT_DIR: output, ...(runtimeBootstrap.getFfmpegBin() ? { TIKTOK_FFMPEG: runtimeBootstrap.getFfmpegBin() } : {}), TIKTOK_GEMINI_MODEL: readGeminiModel(), TIKTOK_OUTPUT_DIR: output };
+  env.TIKTOK_ALIGN_DAEMON_INFO = alignmentDaemonInfoPath();
   for (const name of Object.keys(env)) {
     if (spotifyEnvironmentNames.includes(name.toUpperCase())) delete env[name];
   }
@@ -624,11 +641,13 @@ function notesPath(name) {
 function releasePreviewFolder() {
   const oldFolder = folder;
   const oldTimeline = timelineJob;
+  const oldPreview = playbackPreview;
+  oldPreview?.controller.abort(new Error('Đã đổi bài hát.'));
+  playbackPreview = null;
   timelineRevision++;
   timelineAbort?.abort(new Error('Đã đổi bài hát.'));
   timelineAbort = null;
-  alignAbort?.abort(new Error('Đã đổi bài hát.'));
-  alignAbort = null;
+  cancelCaptionAlignment('Đã đổi bài hát.');
   timedLyricsAbort?.abort(new Error('Đã đổi bài hát.'));
   timedLyricsAbort = null;
   streamUrlAbort?.abort(new Error('Đã đổi bài hát.'));
@@ -644,8 +663,7 @@ function releasePreviewFolder() {
   const remove = () => fs.rm(oldFolder, { recursive: true, force: true, maxRetries: 2 }, error => {
     if (error) console.warn('Không dọn được thư mục nghe thử cũ:', error.code);
   });
-  if (oldTimeline) oldTimeline.result.then(remove, remove);
-  else remove();
+  Promise.allSettled([oldTimeline?.result, oldPreview?.result]).then(remove);
 }
 
 function resetPreview() {
@@ -818,9 +836,20 @@ const validTrackMetadata = track => [track?.title, track?.artist].every(
 const hasRecording = track => track.audioSource === 'soundcloud' ? Boolean(soundCloudRecording(track.url)) :
   track.audioSource === 'youtube' && validYoutubeId(track.youtubeId);
 
-async function searchMusic(query) {
+async function searchMusic(query, signal, onProgress) {
   if (typeof query !== 'string' || !query.trim() || query.length > 2048) throw new Error('Nội dung tìm kiếm không hợp lệ.');
-  const { results, sourceErrors } = await run('music-search', JSON.stringify({ query: query.trim() }), '--stdin');
+  const payload = JSON.stringify({ query: query.trim(), progressive: Boolean(onProgress) });
+  let found;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      found = await run('music-search', payload, '--stdin', Boolean(onProgress), signal, onProgress);
+      break;
+    } catch (error) {
+      if (signal?.aborted || attempt === 1) throw error;
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+  }
+  const { results, sourceErrors } = found || {};
   if (!Array.isArray(results)) throw new Error('Kết quả tìm nhạc không hợp lệ.');
   const spotifyUnconfigured = typeof sourceErrors?.spotify === 'string' &&
     sourceErrors.spotify.includes('SPOTIFY_CLIENT_ID') && sourceErrors.spotify.includes('SPOTIFY_CLIENT_SECRET');
@@ -882,16 +911,42 @@ async function resolveSpotifyRecording(track) {
     throw error;
   }
 }
-handle('search', async query => {
-  const key = typeof query === 'string' ? query.trim() : query;
-  if (recentMusicSearch?.key === key && recentMusicSearch.expiresAt > Date.now()) {
-    return recentMusicSearch.response;
+const musicSearchCache = new Map();
+let activeMusicSearch;
+handle('search', async (query, requestId) => {
+  const term = typeof query === 'string' ? query.trim().normalize('NFC') : '';
+  if (!term || term.length > 2048) throw new Error('Nội dung tìm kiếm không hợp lệ.');
+  const key = term.toLocaleLowerCase();
+  if (activeMusicSearch?.key === key) {
+    activeMusicSearch.requestId = requestId;
+    return activeMusicSearch.promise;
   }
-  const response = await searchMusic(query);
-  if (response.results.length && !response.unavailableSources.length && !response.spotifyUnconfigured) {
-    recentMusicSearch = { key, response, expiresAt: Date.now() + 60_000 };
-  }
-  return response;
+  activeMusicSearch?.controller.abort(new Error('Đã đổi nội dung tìm kiếm.'));
+  const cached = musicSearchCache.get(key);
+  if (cached?.expiresAt > Date.now()) return cached.response;
+  const controller = new AbortController();
+  const job = { key, requestId, controller, promise: null };
+  activeMusicSearch = job;
+  job.promise = searchMusic(term, AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]), rows => {
+    if (activeMusicSearch !== job || !Array.isArray(rows) || window?.isDestroyed()) return;
+    const results = rows.filter(row => validTrackMetadata(row) && hasRecording(row));
+    if (results.length) window.webContents.send('music-search-progress', { id: job.requestId, results });
+  }).then(response => {
+    if (response.results.length) {
+      musicSearchCache.delete(key);
+      musicSearchCache.set(key, {
+        response,
+        // Keep successful searches warm for two minutes. A short negative cache
+        // prevents repeated slow provider calls while a source is unavailable.
+        expiresAt: Date.now() + (response.results.length ? 120000 : 10000)
+      });
+      if (musicSearchCache.size > 30) musicSearchCache.delete(musicSearchCache.keys().next().value);
+    }
+    return response;
+  }).finally(() => {
+    if (activeMusicSearch === job) activeMusicSearch = null;
+  });
+  return job.promise;
 });
 
 const suggestCache = new Map();
@@ -969,8 +1024,9 @@ handle('segment', async track => {
   if (!validTrackMetadata(track)) throw new Error('Thông tin bài hát không hợp lệ.');
   const mySegGen = ++busyGen;
   busy = true;
+  const opening = new AbortController();
+  activeSpotifyLyrics = opening;
   let preparedFolder;
-  let prefetchedLyrics;
   try {
     let spotifyUrl;
     if (track.lookupUrl || track.source === 'spotify') {
@@ -979,8 +1035,10 @@ handle('segment', async track => {
         throw new Error('Link bài Spotify không hợp lệ.');
       spotifyUrl = url;
 
-      const cachedMap = readSpotifyMap(url, Number(track.duration) || 0);
-      if (cachedMap) {
+      const cachedMap = !hasRecording(track) && readSpotifyMap(url, Number(track.duration) || 0);
+      if (hasRecording(track)) {
+        saveSpotifyMap(url, track);
+      } else if (cachedMap) {
         track = {
           ...track,
           youtubeId: cachedMap.youtubeId,
@@ -989,21 +1047,21 @@ handle('segment', async track => {
           duration: cachedMap.duration || track.duration
         };
       } else {
-        activeSpotifyLyrics = new AbortController();
         let candidates = [];
         try {
-          const found = await searchMusic(url);
+          const found = await searchMusic(url, opening.signal);
           candidates = found.results.filter(item => item.source === 'spotify' && item.sourceUrl === url && hasRecording(item));
         } catch {}
+        opening.signal.throwIfAborted();
         if (!candidates.length && validTrackMetadata(track)) {
           try {
-            const fallback = await searchMusic(`${track.title} ${track.artist}`);
+            const fallback = await searchMusic(`${track.title} ${track.artist}`, opening.signal);
             candidates = fallback.results
               .filter(item => hasRecording(item))
               .map(item => item.source === 'spotify' ? item : { ...item, source: 'spotify', sourceUrl: url });
           } catch {}
         }
-        activeSpotifyLyrics?.signal.throwIfAborted();
+        opening.signal.throwIfAborted();
 
         if (candidates.length) {
           const best = candidates[0];
@@ -1020,7 +1078,7 @@ handle('segment', async track => {
           const resolved = await run('resolve-recording', JSON.stringify({
             sourceUrl: url, lookupUrl: url, title: track.title, artist: track.artist,
             duration: Number(track.duration) || 0, folder: preparedFolder
-          }));
+          }), undefined, false, opening.signal);
           const recordingPath = normalizeResolvedRecording(resolved, preparedFolder);
           if (!resolved?.track || !recordingPath) {
             throw new Error('Không nhận được bản thu đầy đủ cho bài Spotify này.');
@@ -1031,24 +1089,19 @@ handle('segment', async track => {
         }
       }
     }
-    resetPreview();
+    opening.signal.throwIfAborted();
     const request = segmentRequest(track);
-    cacheId = segmentCacheId(request);
-    let saved = readSavedSegment(cacheId);
+    const id = segmentCacheId(request);
+    const saved = readSavedSegment(id);
+    const needsLyricsRefresh = request.youtubeId && saved && saved.lyricsLookupVersion !== 3 &&
+      !saved.lines.some(line => line.text.trim());
+    const nextSegment = saved && !needsLyricsRefresh ? saved :
+      await run('preview-segment', JSON.stringify(request), undefined, false, opening.signal);
+    opening.signal.throwIfAborted();
+    resetPreview();
+    cacheId = id;
+    segment = nextSegment;
     let clip = saved && !preparedFolder ? restoreClip() : null;
-    // Bo quet Google Drive cong khai thua de tang toc mo bai moi
-    const needsLyricsRefresh = request.youtubeId && saved && saved.lyricsLookupVersion !== 3;
-    const input = JSON.stringify(request);
-    if (saved && !needsLyricsRefresh) {
-      segment = saved;
-    } else if (prefetchedLyrics?.input === input) {
-      const prepared = await prefetchedLyrics.result;
-      activeSpotifyLyrics.signal.throwIfAborted();
-      segment = prepared || await run('preview-segment', input);
-    } else {
-      activeSpotifyLyrics?.abort();
-      segment = await run('preview-segment', input);
-    }
     if (segment !== saved) saveClipCache('.segment.json', segment);
     if (clip && needsLyricsRefresh && clip.start === saved.start && clip.end === saved.end &&
         (clip.start !== segment.start || clip.end !== segment.end)) clip = null;
@@ -1061,8 +1114,7 @@ handle('segment', async track => {
     if (clip) currentPreview = clip;
     return { ...segment, savedPreview: clip };
   } finally {
-    activeSpotifyLyrics?.abort();
-    activeSpotifyLyrics = null;
+    if (activeSpotifyLyrics === opening) activeSpotifyLyrics = null;
     if (preparedFolder) fs.rm(preparedFolder, { recursive: true, force: true }, () => {});
     if (busyGen === mySegGen) busy = false;
   }
@@ -1135,10 +1187,11 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
     captionSource, swapPronouns, lyricOffset = 0, customLines,
     title: customTitle, artist: customArtist, outputBaseName, allowEmptyCaptions,
     subtitleMode, fontScale, fontSize, fontFamily, subtitlePosition, showSubtitleProgress, fadeAudio, exportMode, theme, backgroundImage, saveSrt,
-    playbackSpeed, draft, segmentSnapshot, captions, recordingToken
+    playbackSpeed, draft, segmentSnapshot, captions, recordingToken, captionRecording: expectedCaptionRecording, exportRequestId
   } = options;
   const speed = [0.85, 1, 1.15].includes(Number(playbackSpeed)) ? Number(playbackSpeed) : 1;
   let activeSegment = segmentSnapshot || segment;
+  const openingSegment = segment;
   if (!segmentSnapshot && draft?.track && typeof draft.track === 'object') {
     activeSegment = { ...draft.track, ...activeSegment };
   }
@@ -1156,21 +1209,45 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
   const procController = new AbortController();
   processAbort = procController;
   busy = true;
+  let captionRecording;
   let resolvedFolder;
   let queuedFolder;
   try {
     let audio = segmentSnapshot ? readQueueRecording(recordingToken) : selectedAudio;
     const needsFullAudioResolve = mode === 'preview-export' || mode === 'preview-audio';
+    if (needsFullAudioResolve && !segmentSnapshot && !audio) {
+      const matchingTimeline = timelineJob?.recording;
+      if (matchingTimeline) {
+        const readyRecording = await matchingTimeline.catch(() => '');
+        procController.signal.throwIfAborted();
+        if (segment !== openingSegment || timelineJob?.recording !== matchingTimeline) {
+          throw new Error('Bản thu đã thay đổi. Hãy thử lại với bài đang mở.');
+        }
+        if (readyRecording && fs.existsSync(readyRecording)) {
+          audio = readyRecording;
+          activeSegment = segment;
+        }
+      } else if (folder) {
+        const pinnedRecording = path.join(folder, 'recording');
+        if (fs.existsSync(pinnedRecording)) audio = pinnedRecording;
+      }
+    }
+    if (mode === 'preview-export' && exportMode !== 'silent_only' &&
+        (expectedCaptionRecording?.youtubeId || expectedCaptionRecording?.recordingUrl) &&
+        (expectedCaptionRecording.youtubeId !== (activeSegment.youtubeId || '') ||
+         expectedCaptionRecording.recordingUrl !== (activeSegment.recordingUrl || ''))) {
+      throw new Error('Bản thu đã đổi trong lúc chuẩn bị xuất. Hãy trở lại và căn lời cho bản đang phát.');
+    }
     if (needsFullAudioResolve && !audio && (activeSegment.lookupUrl || activeSegment.sourceUrl || draft?.track?.lookupUrl || draft?.track?.sourceUrl || validTrackMetadata(activeSegment)) &&
-        (activeSegment.source === 'spotify' || activeSegment.recordingPending === true ||
-         (!activeSegment.youtubeId && !activeSegment.recordingUrl))) {
+        !activeSegment.youtubeId && !activeSegment.recordingUrl) {
       const resolved = await resolveSpotifyRecording(activeSegment);
       resolvedFolder = resolved.folder;
       audio = resolved.path;
       activeSegment = { ...activeSegment, ...resolved.track, sourceUrl: resolved.sourceUrl };
       if (!segmentSnapshot) segment = activeSegment;
     }
-    if (mode === 'preview-captions' && !audio && !activeSegment.youtubeId && !activeSegment.recordingUrl && validTrackMetadata(activeSegment)) {
+    if (mode === 'preview-captions' && captionSource === 'video' && !audio &&
+        !activeSegment.youtubeId && !activeSegment.recordingUrl && validTrackMetadata(activeSegment)) {
       await ensureStreamUrlResolved(procController.signal).catch(() => null);
       if (!segmentSnapshot && segment) activeSegment = segment;
     }
@@ -1187,16 +1264,13 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
       activeSegment.duration = end;
       if (!segmentSnapshot && segment) segment.duration = end;
     }
-    const fromCache = mode === 'preview-audio' && cacheId && !selectedAudio && restoreClip(start, end, speed);
+    const fromCache = mode === 'preview-audio' && cacheId && !audio && restoreClip(start, end, speed);
     if (fromCache) {
       currentPreview = fromCache;
       return fromCache;
     }
     if (segmentSnapshot) queuedFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-queue-'));
     else folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
-    if (!segmentSnapshot && !audio && timelineJob && mode !== 'preview-translate' && mode !== 'preview-captions') {
-      await timelineJob.recording.catch(() => {});
-    }
     const { title, artist, lines, source, duration: fullDuration } = activeSegment;
     const offset = Number.isFinite(lyricOffset) ? lyricOffset : 0;
     const translations = {};
@@ -1264,19 +1338,39 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
       request.geminiKey = readGeminiKey();
     }
     if (mode === 'preview-captions') {
-      const bestLocal = pickBestLocalAlignAudio();
+      let bestLocal = pickBestLocalAlignAudio();
+      let sharedRecordingError;
+      if (!bestLocal && ['auto', 'whisper', 'audio'].includes(captionSource)) {
+        const timeline = loadTimeline();
+        timeline.catch(() => {});
+        await (timelineJob?.recording || timeline).catch(error => { sharedRecordingError = error; });
+        procController.signal.throwIfAborted();
+        bestLocal = pickBestLocalAlignAudio();
+      }
       if (bestLocal && !request.audio) request.cachedAudio = bestLocal;
+      captionRecording = pickBestLocalAlignAudio();
+      request.youtubeId = openingSegment.youtubeId;
+      request.recordingUrl = openingSegment.recordingUrl;
       if (lastStreamUrl) request.streamUrl = lastStreamUrl;
       if (folder) request.folder = folder;
-      const fullLyrics = captionSource === 'auto' && timedLyrics ? await timedLyrics.promise.catch(() => null) : null;
+      const lyricsJob = captionSource === 'auto' ? timedLyrics : null;
+      const fullLyrics = lyricsJob ? await lyricsJob.promise.catch(() => null) : null;
+      procController.signal.throwIfAborted();
+      if (segment !== openingSegment || request.youtubeId !== segment.youtubeId ||
+          request.recordingUrl !== segment.recordingUrl) {
+        throw new Error('Đã hủy lời của bản thu cũ.');
+      }
+      request.timedLookupComplete = lyricsJob?.completed === true;
+      request.lrclibLookupComplete = captionSource === 'auto' && !selectedAudio &&
+        Object.hasOwn(openingSegment, 'lrclibPlainLyrics');
+      if (request.lrclibLookupComplete) request.lrclibPlainLyrics = openingSegment.lrclibPlainLyrics;
       if (fullLyrics?.lines.length) {
         const hasLyrics = fullLyrics.lines.some((line, index, rows) =>
           line.text.trim() && line.time < end && (rows[index + 1]?.time ?? fullDuration) > start);
-        if (!hasLyrics) {
-          return { ...fullLyrics, lines: [], contextLines: [], captionRange: [start, end] };
+        if (hasLyrics) {
+          request.recordingLines = fullLyrics.lines;
+          request.recordingLanguage = fullLyrics.language;
         }
-        request.recordingLines = fullLyrics.lines;
-        request.recordingLanguage = fullLyrics.language;
       } else if (captionSource === 'auto' && !audio && activeSegment.youtubeId &&
           activeSegment.source === 'https://www.youtube.com/watch?v=' + activeSegment.youtubeId) {
         request.recordingLines = lines;
@@ -1290,14 +1384,57 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
           : cacheId && !selectedAudio && restoreClip(start, end, 1);
         if (saved) request.cachedPreview = fileURLToPath(saved.url);
       }
+      if (sharedRecordingError && !bestLocal && !request.cachedPreview) {
+        if (captionSource !== 'auto') throw sharedRecordingError;
+        request.skipAudioRecognition = true;
+      }
     }
     if (mode === 'preview-export') console.info(`[export] render start audio=${JSON.stringify(request.audio)} duration=${request.duration}`);
-    const result = await run(mode, JSON.stringify(request), captionSource, false, procController.signal);
+    const captionCacheFile = mode === 'preview-captions' && captionSource === 'auto'
+      ? await recordingCaptionCacheFile(request.cachedAudio || request.audio, start, end, procController.signal) : '';
+    if (captionCacheFile) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(captionCacheFile, 'utf8'));
+        if (cached.lines?.some(line => line.text?.trim())) return cached;
+      } catch {}
+      const cached = readPreparedCaptions(captionCacheFile, start, end);
+      if (cached) return cached;
+    }
+    const reportProgress = mode === 'preview-export' && typeof exportRequestId === 'string'
+      ? progress => {
+          if (!window?.isDestroyed() && !procController.signal.aborted) {
+            window.webContents.send('export-progress', { ...progress, id: exportRequestId });
+          }
+        }
+      : undefined;
+    const result = await run(mode, JSON.stringify(request), captionSource, false, procController.signal, reportProgress);
+    if (mode === 'preview-captions' &&
+        (segment !== openingSegment ||
+         request.youtubeId !== segment.youtubeId ||
+         request.recordingUrl !== segment.recordingUrl ||
+         (captionRecording && captionRecording !== pickBestLocalAlignAudio()))) {
+      throw new Error('Đã hủy lời của bản thu cũ.');
+    }
+    if (captionCacheFile && result.lines?.some(line => line.text?.trim()) && !isPoisonedHallucination(result.lines)) {
+      try {
+        fs.mkdirSync(path.dirname(captionCacheFile), { recursive: true });
+        writeCacheFile(captionCacheFile, tmp => fs.writeFileSync(tmp, JSON.stringify(result), 'utf8'));
+      } catch {}
+    }
     if (mode === 'preview-captions' || mode === 'preview-translate') return result;
     if (mode === 'preview-export') {
+      if (!result?.path || !fs.existsSync(result.path) || fs.statSync(result.path).size < 1024) {
+        throw new Error('Video xuất ra không hợp lệ hoặc bị thiếu. Hãy thử xuất lại.');
+      }
+      for (const outputPath of [result.audioPath, result.silentPath, result.notesPath]) {
+        if (outputPath && (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0)) {
+          throw new Error('Một tệp kết quả bị thiếu. Hãy thử xuất lại.');
+        }
+      }
       const outName = path.basename(result.path);
       if (draft && typeof draft === 'object') {
-        const draftPayload = JSON.stringify({ ...draft, audioPath: audio || '' });
+        const draftAudio = segmentSnapshot ? readQueueRecording(recordingToken) : selectedAudio;
+        const draftPayload = JSON.stringify({ ...draft, audioPath: draftAudio || '' });
         const file = draftFileName(outName);
         for (const dir of draftFolders()) {
           try {
@@ -1308,7 +1445,18 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
         }
       }
       try { recordDoneTrack(outName, request.title, request.artist); } catch {}
-      return { name: outName, warning: [result.audio_error, result.reviewWarning].filter(Boolean).join(' '),
+      const sourceLabel = activeSegment.source === 'local'
+        ? 'Tệp trên máy'
+        : activeSegment.audioSource === 'soundcloud' || activeSegment.recordingUrl
+          ? 'SoundCloud'
+          : activeSegment.youtubeId
+            ? 'YouTube'
+            : '';
+      return { name: outName, sourceLabel,
+        audioName: result.audioPath ? path.basename(result.audioPath) : null,
+        silentName: result.silentPath ? path.basename(result.silentPath) : null,
+        notesName: result.notesPath ? path.basename(result.notesPath) : null,
+        warning: [result.audio_error, result.reviewWarning].filter(Boolean).join(' '),
         reviewedTranslations: result.reviewedTranslations };
     }
     const audioPath = path.join(folder, 'preview.wav');
@@ -1324,21 +1472,59 @@ async function processClip(mode, start, end, edits = {}, options = {}) {
     if (resolvedFolder) fs.rm(resolvedFolder, { recursive: true, force: true }, () => {});
   }
 }
+async function recordingCaptionCacheFile(audio, start, end, signal) {
+  if (!audio) return '';
+  try {
+    const hash = createHash('sha256');
+    for await (const bytes of fs.createReadStream(audio, { signal })) hash.update(bytes);
+    return path.join(app.getPath('userData'), 'recording-captions-v2', hash.digest('hex'),
+      Math.round(start * 1000) + '-' + Math.round(end * 1000) + '.json');
+  } catch {
+    signal.throwIfAborted();
+    return '';
+  }
+}
+
+function readPreparedCaptions(cacheFile, start, end) {
+  const parent = path.dirname(cacheFile);
+  if (!fs.existsSync(parent)) return null;
+  try {
+    for (const name of fs.readdirSync(parent)) {
+      const match = /^(\d+)-(\d+)\.json$/.exec(name);
+      if (!match || Number(match[1]) > Math.round(start * 1000) ||
+          Number(match[2]) < Math.round(end * 1000)) continue;
+      const data = JSON.parse(fs.readFileSync(path.join(parent, name), 'utf8'));
+      const rows = data.lines || [];
+      const prior = rows.findLast(line => line.time <= start);
+      const lines = rows.filter(line => line.time > start && line.time < end);
+      if (prior?.text?.trim()) lines.unshift({ ...prior, time: start });
+      if (lines.some(line => line.text?.trim())) return { ...data, lines, captionRange: [start, end] };
+    }
+  } catch {}
+  return null;
+}
+
 handle('timed-lyrics', duration => {
   if (!segment || !Number.isFinite(duration) || duration < 1 || duration > 86400) return null;
-  if (timedLyrics && Math.abs(timedLyrics.duration - duration) <= 1) return timedLyrics.promise;
   const { title, artist, youtubeId, recordingUrl, source, lines, originalVietnamese } = segment;
-  const request = { title, artist, youtubeId, recordingUrl, audio: selectedAudio, duration, start: 0, end: duration };
-  if (!selectedAudio && youtubeId && source === 'https://www.youtube.com/watch?v=' + youtubeId && lines.length) {
-    request.recordingLines = lines;
-    if (originalVietnamese) request.recordingLanguage = 'vi';
+  if (!selectedAudio && lines.some(line => line.text?.trim())) {
+    return { lines, captionSource: source?.includes('lrclib.net') ? 'lrclib' : 'recording',
+      originalVietnamese, language: originalVietnamese ? 'vi' : '', captionRange: [0, duration] };
   }
+  if (timedLyrics && Math.abs(timedLyrics.duration - duration) <= 1) return timedLyrics.promise;
+  const request = { title, artist, youtubeId, recordingUrl, audio: selectedAudio, duration, start: 0, end: duration };
   timedLyricsAbort?.abort(new Error('Hủy tải lời cũ.'));
   const tlCtrl = new AbortController();
   timedLyricsAbort = tlCtrl;
-  const promise = run('preview-captions', JSON.stringify(request), 'timed', true, tlCtrl.signal).finally(() => { if (timedLyricsAbort === tlCtrl) timedLyricsAbort = null; });
-  timedLyrics = { duration, promise };
-  return promise;
+  const job = { duration, completed: false, promise: null };
+  timedLyrics = job;
+  job.promise = run('preview-captions', JSON.stringify(request), 'timed', true, tlCtrl.signal)
+    .then(data => { job.completed = true; return data; })
+    .finally(() => {
+      if (timedLyricsAbort === tlCtrl) timedLyricsAbort = null;
+      if (timedLyrics === job && !job.completed) timedLyrics = null;
+    });
+  return job.promise;
 });
 function restoreFullTimelineCache(workFolder) {
   if (!cacheId) return null;
@@ -1348,7 +1534,10 @@ function restoreFullTimelineCache(workFolder) {
       const recPath = path.join(root, cacheId + '.recording.bin');
       if (!fs.existsSync(metaPath) || !fs.existsSync(recPath)) continue;
       const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (meta.recordingVersion !== 2 ||
+          meta.youtubeId !== (segment?.youtubeId || '') || meta.recordingUrl !== (segment?.recordingUrl || '')) continue;
       if (!Number.isFinite(meta?.duration) || meta.duration < 1) continue;
+      if (Number(segment?.end) > meta.duration + 0.2) continue;
       if (segment?.duration > 0 && segment.source !== 'local' && !segment.youtubeId && Math.abs(meta.duration - segment.duration) > 3.5) continue;
       const cachedRec = path.join(workFolder, 'recording');
       if (!fs.existsSync(cachedRec)) fs.copyFileSync(recPath, cachedRec);
@@ -1356,14 +1545,15 @@ function restoreFullTimelineCache(workFolder) {
         duration: meta.duration,
         wave: '',
         url: pathToFileURL(cachedRec).href,
-        cachedRecording: cachedRec
+        cachedRecording: cachedRec,
+        recordingSource: { youtubeId: meta.youtubeId, recordingUrl: meta.recordingUrl }
       };
     } catch {}
   }
   return null;
 }
 
-function saveFullTimelineCache(workFolder, fullDuration) {
+function saveFullTimelineCache(workFolder, fullDuration, recording) {
   if (!cacheId || !Number.isFinite(fullDuration) || fullDuration < 1) return;
   const srcRec = path.join(workFolder, 'recording');
   if (!fs.existsSync(srcRec)) return;
@@ -1371,7 +1561,7 @@ function saveFullTimelineCache(workFolder, fullDuration) {
     try {
       writeCacheFile(path.join(root, cacheId + '.recording.bin'), staged => fs.copyFileSync(srcRec, staged));
       writeCacheFile(path.join(root, cacheId + '.timeline.json'), staged =>
-        fs.writeFileSync(staged, JSON.stringify({ duration: fullDuration, savedAt: Date.now() }), 'utf8'));
+        fs.writeFileSync(staged, JSON.stringify({ ...recording, recordingVersion: 2, duration: fullDuration, savedAt: Date.now() }), 'utf8'));
     } catch {}
   }
 }
@@ -1434,7 +1624,7 @@ async function ensureStreamUrlResolved(extSignal) {
 
 handle('stream-url', () => ensureStreamUrlResolved());
 
-handle('timeline', async () => {
+async function loadTimeline() {
   if (timelineJob) return timelineJob.result;
   if (!segment || (segment.source === 'local' && !selectedAudio)) throw new Error('Chọn tệp nhạc trước.');
   folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
@@ -1442,6 +1632,16 @@ handle('timeline', async () => {
   const localAudio = selectedAudio;
   const activeSegment = segment;
   const revision = timelineRevision;
+  const localDuration = Number(activeSegment.duration);
+  if (localAudio && /\.(?:wav|mp3)$/i.test(localAudio) && localDuration > 0 && fs.existsSync(localAudio)) {
+    const recording = Promise.resolve(localAudio);
+    timelineJob = {
+      completed: true,
+      recording,
+      result: Promise.resolve({ duration: localDuration, wave: '', url: pathToFileURL(localAudio).href })
+    };
+    return timelineJob.result;
+  }
   const isCurrent = () => revision === timelineRevision && activeSegment === segment && workFolder === folder;
 
   if (!localAudio) {
@@ -1451,8 +1651,11 @@ handle('timeline', async () => {
         segment.duration = hit.duration;
       }
       const instantJob = {
+        completed: true,
         recording: Promise.resolve(hit.cachedRecording),
-        result: Promise.resolve({ duration: hit.duration, wave: hit.wave, url: hit.url })
+        result: Promise.resolve({
+          duration: hit.duration, wave: hit.wave, url: hit.url, recordingSource: hit.recordingSource
+        })
       };
       timelineJob = instantJob;
       return instantJob.result;
@@ -1468,14 +1671,33 @@ handle('timeline', async () => {
   if (timelineJob) return timelineJob.result;
 
   const { title, artist, youtubeId, recordingUrl, duration, end } = activeSegment;
-  const seedEnd = youtubeId || recordingUrl ? 1 : Math.max(1, Math.min(end || 1, duration || 86400));
+  const seedEnd = Math.max(1, Math.min(end || 1, duration || 86400));
   const cached = path.join(workFolder, 'recording');
   const controller = new AbortController();
   timelineAbort = controller;
   const signal = controller.signal;
+  let sourceChanged = false;
   const downloadRecording = () => run('preview-audio', JSON.stringify({
-      title, artist, youtubeId, recordingUrl, duration, start: seedEnd - 1, end: seedEnd, folder: workFolder, audio: ''
-    }), undefined, true, signal).then(() => cached);
+      title, artist, youtubeId, recordingUrl, duration, start: seedEnd - 1, end: seedEnd, folder: workFolder, audio: '', recordingOnly: true
+    }), undefined, true, signal).then(result => {
+      if (!isCurrent()) throw new Error('Đã đổi bài hát.');
+      if (!result.youtubeId && !result.recordingUrl) return;
+      sourceChanged = result.youtubeId !== (activeSegment.youtubeId || '') ||
+        result.recordingUrl !== (activeSegment.recordingUrl || '');
+      if (!sourceChanged) return;
+      activeSegment.youtubeId = result.youtubeId;
+      activeSegment.recordingUrl = result.recordingUrl;
+      activeSegment.lines = [];
+      delete activeSegment.lrclibPlainLyrics;
+      cancelCaptionAlignment('Đã đổi bản thu.');
+      currentPreview = null;
+      playbackPreview?.controller.abort(new Error('Đã đổi bản thu.'));
+      playbackPreview = null;
+      lastStreamUrl = '';
+      streamUrlAbort?.abort(new Error('Đã đổi bản thu.'));
+      timedLyricsAbort?.abort(new Error('Đã đổi bản thu.'));
+      timedLyrics = null;
+    });
   const recording = (async () => {
     if (localAudio) return localAudio;
     if (!fs.existsSync(cached)) await downloadRecording();
@@ -1486,10 +1708,15 @@ handle('timeline', async () => {
     .then(({ duration: fullDuration }) => {
       if (!isCurrent()) throw new Error('Đã hủy tải sóng nhạc.');
       if (Number.isFinite(fullDuration) && fullDuration > 0) activeSegment.duration = fullDuration;
-      if (!localAudio) saveFullTimelineCache(workFolder, fullDuration);
+      const recordingSource = { youtubeId: activeSegment.youtubeId || '', recordingUrl: activeSegment.recordingUrl || '' };
+      if (!localAudio && !sourceChanged && (recordingSource.youtubeId || recordingSource.recordingUrl)) {
+        saveFullTimelineCache(workFolder, fullDuration, recordingSource);
+      }
+      job.completed = true;
       return {
         duration: fullDuration,
         wave: '',
+        ...(!localAudio && { recordingSource }),
         url: pathToFileURL(path.join(workFolder, 'timeline.wav')).href
       };
     }).catch(error => {
@@ -1500,11 +1727,65 @@ handle('timeline', async () => {
     }) };
   timelineJob = job;
   return job.result;
+}
+handle('timeline', loadTimeline);
+
+handle('preview', (start, end, playbackSpeed) => {
+  if (!segment || !Number.isFinite(start) || !Number.isFinite(end) ||
+      start < 0 || end > 86400 || end - start < 1) {
+    throw new Error('Chọn đoạn nhạc dài ít nhất 1 giây.');
+  }
+  const activeSegment = segment;
+  const speed = [0.85, 1, 1.15].includes(playbackSpeed) ? playbackSpeed : 1;
+  const key = JSON.stringify([start, end, speed]);
+  if (playbackPreview?.key === key) return playbackPreview.result;
+  playbackPreview?.controller.abort(new Error('Đã đổi đoạn nghe thử.'));
+  const controller = new AbortController();
+  const { signal } = controller;
+  const job = { key, controller, result: null };
+  playbackPreview = job;
+  job.result = (async () => {
+    let audio = selectedAudio;
+    if (!audio) {
+      const timeline = loadTimeline();
+      // A successfully downloaded recording remains usable if waveform conversion fails.
+      timeline.catch(() => {});
+      const recording = timelineJob?.recording;
+      if (recording) audio = await recording;
+      else {
+        await timeline;
+        audio = await timelineJob?.recording;
+      }
+    }
+    signal.throwIfAborted();
+    if (segment !== activeSegment || !audio) throw new Error('Chưa có bản thu dùng được. Hãy chọn nguồn nhạc khác hoặc thử lại.');
+    folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
+    const workFolder = fs.mkdtempSync(path.join(folder, 'playback-'));
+    try {
+      const result = await run('preview-audio', JSON.stringify({
+        title: activeSegment.title, artist: activeSegment.artist, duration: activeSegment.duration,
+        audio, start, end, playbackSpeed: speed, folder: workFolder
+      }), undefined, true, signal);
+      signal.throwIfAborted();
+      currentPreview = { start, end, playbackSpeed: speed, peaks: result.peaks,
+        url: pathToFileURL(path.join(workFolder, 'preview.wav')).href };
+      job.completed = true;
+      return currentPreview;
+    } catch (error) {
+      fs.rm(workFolder, { recursive: true, force: true }, () => {});
+      throw error;
+    }
+  })().catch(error => {
+    if (playbackPreview === job) playbackPreview = null;
+    throw error;
+  });
+  return job.result;
 });
-handle('preview', (start, end, playbackSpeed) => processClip('preview-audio', start, end, {}, { playbackSpeed }));
 handle('translate', (start, end, edits, swapPronouns, lyricOffset, customLines, captions) =>
   nativeTranslateClip(start, end, swapPronouns === true, lyricOffset, customLines, captions, Boolean(edits?.forceRefresh)));
-const { ensureGpuDaemon, callWarmGpuDaemon, isPoisonedHallucination, killGpuDaemon } = createGpuDaemon({ engine: () => engine, engineEnvironment, pythonBin: getActivePythonBin });
+const { ensureGpuDaemon, callWarmGpuDaemon, isPoisonedHallucination, killGpuDaemon } = createGpuDaemon({
+  engine: () => engine, engineEnvironment, pythonBin: getActivePythonBin, daemonInfoPath: alignmentDaemonInfoPath
+});
 
 handle('captions', (start, end, source) => {
   if (!['auto', 'youtube', 'lrclib', 'whisper', 'audio', 'video'].includes(source)) throw new Error('Nguồn phụ đề không hợp lệ.');
@@ -1514,119 +1795,106 @@ handle('captions', (start, end, source) => {
 function pickBestLocalAlignAudio() {
   if (selectedAudio && fs.existsSync(selectedAudio)) return selectedAudio;
   if (folder) {
-    const wavTl = path.join(folder, 'timeline.wav');
-    if (fs.existsSync(wavTl)) return wavTl;
     const rawRec = path.join(folder, 'recording');
     if (fs.existsSync(rawRec)) return rawRec;
+    const wavTl = path.join(folder, 'timeline.wav');
+    if (fs.existsSync(wavTl)) return wavTl;
   }
   return '';
 }
 
-handle('align-captions', async (start, end, customLines = [], forceTranscribe = false) => {
-  if (!segment) return { aligned: false, reason: 'Chưa chọn bài hát.' };
-  const s = Number(start);
-  const e = Number(end);
-  if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 1) {
-    return { aligned: false, reason: 'Đoạn chọn chưa hợp lệ.' };
-  }
-  const alignSuffix = `-${s}-${e}.gpu-align-v2.json`;
-  if (!forceTranscribe && cacheId && !selectedAudio) {
-    for (const root of clipCacheFolders()) {
-      const cached = readClipCache(root, alignSuffix);
-      if (cached && cached.aligned === true && Array.isArray(cached.lines) && cached.lines.length > 0 && !isPoisonedHallucination(cached.lines)) {
-        return { ...cached, fromCache: true };
-      }
-    }
-  }
+function cancelCaptionAlignment(message) {
+  alignmentJob?.controller.abort(new Error(message));
+  alignmentJob = null;
+}
 
+async function alignCurrentRecording(job, activeSegment, start, end, customLines) {
+  const { signal } = job.controller;
   let audio = pickBestLocalAlignAudio();
-  if (!audio && !forceTranscribe && timelineJob) {
-    return { aligned: false, pendingAudio: true };
-  }
-  if (!audio && forceTranscribe && timelineJob) {
+  if (!audio) {
     await Promise.race([
-      timelineJob.recording.catch(() => null),
-      new Promise(r => setTimeout(r, 4000))
+      loadTimeline().catch(() => null),
+      new Promise(resolve => setTimeout(resolve, 12000))
     ]);
+    signal.throwIfAborted();
     audio = pickBestLocalAlignAudio();
   }
-  const streamUrl = (!audio && typeof lastStreamUrl === 'string' && lastStreamUrl.includes('://')) ? lastStreamUrl : '';
-
-  alignAbort?.abort(new Error('Hủy căn khớp cũ.'));
-  const controller = new AbortController();
-  alignAbort = controller;
-  const hardTimer = setTimeout(() => {
-    controller.abort(new Error('GPU phản hồi quá 18 giây — giữ nguyên mốc phụ đề hiện tại.'));
-  }, 18000);
-
-  const raceWithAbort = promise => new Promise((resolve, reject) => {
-    const onAb = () => reject(controller.signal.reason || new Error('Đã hủy căn khớp.'));
-    if (controller.signal.aborted) return onAb();
-    controller.signal.addEventListener('abort', onAb, { once: true });
-    Promise.resolve(promise).then(
-      val => { controller.signal.removeEventListener('abort', onAb); resolve(val); },
-      err => { controller.signal.removeEventListener('abort', onAb); reject(err); }
-    );
-  });
-
-  try {
-    if (!audio && !streamUrl && forceTranscribe) {
-      folder ||= fs.mkdtempSync(path.join(os.tmpdir(), 'tiktok-music-'));
-      const workFolder = folder;
-      const recTarget = path.join(workFolder, 'recording');
-      await raceWithAbort(run('preview-audio', JSON.stringify({
-        title: segment.title, artist: segment.artist,
-        youtubeId: segment.youtubeId, recordingUrl: segment.recordingUrl,
-        duration: segment.duration, start: s, end: Math.min(s + 1, e), folder: workFolder, audio: ''
-      }), undefined, true, controller.signal));
-      if (fs.existsSync(recTarget)) audio = recTarget;
-    }
-
-    if (!audio && !streamUrl) {
-      return { aligned: false, pendingAudio: true, reason: 'Đang tải âm thanh nền, hãy thử lại sau vài giây.' };
-    }
-
-    const safeLines = Array.isArray(customLines) ? customLines.map(item => ({
-      id: item?.id,
-      time: Number(item?.time) || 0,
-      text: String(item?.text ?? ''),
-      translation: String(item?.translation ?? ''),
-      manualTranslation: Boolean(item?.manualTranslation),
-      isUserAdded: Boolean(item?.isUserAdded)
-    })) : [];
-
-    const reqPayload = {
-      audio,
-      streamUrl: audio ? '' : streamUrl,
-      start: s,
-      end: e,
-      duration: Number(segment.duration) || 0,
-      title: segment.title || '',
-      artist: segment.artist || '',
-      customLines: safeLines,
-      allLines: Array.isArray(segment.lines) ? segment.lines : [],
-      forceTranscribe: Boolean(forceTranscribe)
-    };
-
-    let res = await raceWithAbort(callWarmGpuDaemon('align', reqPayload, controller.signal)).catch(() => null);
-    if ((!res || res.timedOut) && forceTranscribe && !controller.signal.aborted) {
-      res = await raceWithAbort(run('align-captions', JSON.stringify(reqPayload), undefined, true, controller.signal));
-    }
-    if (!res) {
-      return { aligned: false, pendingAudio: !forceTranscribe, reason: 'GPU đang khởi tạo mô hình, giữ nguyên mốc phụ đề hiện tại.' };
-    }
-
-    if (res?.aligned && cacheId && !selectedAudio && !isPoisonedHallucination(res.lines)) {
-      saveClipCache(alignSuffix, res);
-    }
-    return res;
-  } catch (err) {
-    return { aligned: false, reason: err?.message || 'Giữ nguyên mốc phụ đề hiện tại.' };
-  } finally {
-    clearTimeout(hardTimer);
-    if (alignAbort === controller) alignAbort = null;
+  signal.throwIfAborted();
+  if (segment !== activeSegment || !audio) {
+    return { aligned: false, pendingAudio: true, reason: 'Đang chờ tải bản thu đầy đủ để căn theo giọng hát.' };
   }
+  const safeLines = (Array.isArray(customLines) ? customLines : []).map(item => ({
+    id: item?.id,
+    time: Number(item?.time) || 0,
+    text: String(item?.text ?? ''),
+    timingPinned: item?.timingPinned === true,
+  }));
+  const activeCacheId = cacheId;
+  let alignSuffix = '';
+  if (activeCacheId && !selectedAudio) {
+    try {
+      const hash = createHash('sha256');
+      for await (const bytes of fs.createReadStream(audio, { signal })) hash.update(bytes);
+      const key = hash.update(JSON.stringify([start, end, safeLines])).digest('hex');
+      alignSuffix = '-' + key + '.gpu-align-v5.json';
+      for (const root of clipCacheFolders()) {
+        const cached = readClipCache(root, alignSuffix, activeCacheId);
+        if (cached?.aligned && cached.lines?.length && !isPoisonedHallucination(cached.lines)) return cached;
+      }
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
+
+  const payload = {
+    audio, start, end, duration: Number(activeSegment.duration) || 0,
+    title: activeSegment.title || '', artist: activeSegment.artist || '',
+    customLines: safeLines,
+    forceTranscribe: false
+  };
+  let result = await callWarmGpuDaemon('align', payload, AbortSignal.any([signal, AbortSignal.timeout(14000)]))
+    .catch(() => null);
+  signal.throwIfAborted();
+  if (!result?.aligned) {
+    job.stage = 'cpu';
+    try {
+      result = await run('align-cpu', JSON.stringify(payload), undefined, true, signal);
+    } catch {
+      signal.throwIfAborted();
+      return { aligned: false, reason: 'Bộ căn lời chưa hoàn tất. Độ lệch cũ đã được giữ lại.' };
+    }
+  }
+  signal.throwIfAborted();
+  if (segment !== activeSegment || pickBestLocalAlignAudio() !== audio) {
+    return { aligned: false, reason: 'Đã đổi bản thu trong khi căn lời.' };
+  }
+  if (result?.aligned && alignSuffix && cacheId === activeCacheId && !isPoisonedHallucination(result.lines)) {
+    saveClipCache(alignSuffix, result);
+  }
+  return result;
+}
+
+handle('align-captions', (start, end, customLines, requestId) => {
+  if (!segment || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > 86400 || end - start < 1 ||
+      typeof requestId !== 'string' || !requestId || requestId.length > 80) {
+    return { aligned: false, reason: 'Đoạn chọn chưa hợp lệ.' };
+  }
+  if (alignmentJob?.id === requestId) return { alignmentPending: true, stage: alignmentJob.stage };
+  cancelCaptionAlignment('Đã đổi đoạn cần căn.');
+  const job = { id: requestId, controller: new AbortController(), stage: 'gpu', result: null };
+  alignmentJob = job;
+  alignCurrentRecording(job, segment, start, end, customLines).then(
+    result => { job.result = result; },
+    error => { job.result = { aligned: false, reason: error?.message || 'Chưa căn được phụ đề.' }; }
+  );
+  return { alignmentPending: true, stage: job.stage };
 });
+
+handle('caption-sync-status', requestId => {
+  if (alignmentJob?.id !== requestId) return { aligned: false, reason: 'Đã hủy căn phụ đề.' };
+  return alignmentJob.result || { alignmentPending: true, stage: alignmentJob.stage };
+});
+
 handle('export', (start, end, edits, lyricOffset, options = {}) =>
   processClip('preview-export', start, end, edits, { ...options, lyricOffset }));
 function readDraft(name) {
@@ -1739,6 +2007,7 @@ handle('open-video', async name => {
   const error = await shell.openPath(videoPath(name));
   if (error) throw new Error(error);
 });
+handle('reveal-video', name => shell.showItemInFolder(videoPath(name)));
 const ALLOWED_HELP_HOSTS = new Set(['aistudio.google.com', 'console.groq.com', 'openrouter.ai']);
 
 handle('open-help-link', async rawUrl => {
@@ -1806,6 +2075,21 @@ handle('system-check', async () => {
       resolve(null);
     }
   });
+  const networkTargets = {
+    youtube: 'https://www.youtube.com',
+    soundcloud: 'https://soundcloud.com',
+    spotify: 'https://open.spotify.com',
+    lyrics: 'https://lrclib.net'
+  };
+  const networkSources = {};
+  await Promise.all(Object.entries(networkTargets).map(async ([id, url]) => {
+    try {
+      const response = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(3500) });
+      networkSources[id] = { ok: response.ok, status: response.status };
+    } catch (error) {
+      networkSources[id] = { ok: false, status: 0, error: error?.code || 'network_error' };
+    }
+  }));
 
   let keyCount = 0;
   let keySummary = '';
@@ -1837,7 +2121,8 @@ handle('system-check', async () => {
     cudaOk: Boolean(pyCheck?.cudaOk),
     keyCount,
     keySummary,
-    outputDir: output
+    outputDir: output,
+    networkSources
   };
 });
 
@@ -1873,6 +2158,7 @@ app.commandLine.appendSwitch('enable-zero-copy');
 app.on('will-quit', () => { killGpuDaemon(); });
 
 app.whenReady().then(() => {
+  cleanupTemporaryWorkspaces();
   setTimeout(() => { runtimeBootstrap.ensureRuntimeReady().then(() => ensureGpuDaemon()).catch(() => {}); }, 40);
   if (app.commandLine.hasSwitch('provision-spotify')) {
     try {
@@ -1910,56 +2196,3 @@ app.on('window-all-closed', () => {
   resetPreview();
   app.quit();
 });
-
-
-// === V39_MAIN_IPC_DSP_FALLBACK ===
-function _runFastDspAlignFallback(studioDir, pythonBinGetter, payload) {
-  return new Promise((resolve, reject) => {
-    try {
-      const cp = require('node:child_process');
-      const fs = require('node:fs');
-      const os = require('node:os');
-      const path = require('node:path');
-      const pyExe = (typeof pythonBinGetter === 'function' ? pythonBinGetter() : pythonBinGetter) || 'python';
-      const tmpIn = path.join(os.tmpdir(), `tt_dsp_in_${Date.now()}_${process.pid}.json`);
-      const tmpOut = path.join(os.tmpdir(), `tt_dsp_out_${Date.now()}_${process.pid}.json`);
-      fs.writeFileSync(tmpIn, JSON.stringify(payload || {}), 'utf8');
-      const pyCode = [
-        "import json, sys",
-        "sys.path.insert(0, '.')",
-        "from domains.align.vocal_sync_engine import align_lines_pure_vocal_dsp",
-        "d = json.load(open(sys.argv[1], encoding='utf-8'))",
-        "ap = d.get('audioPath') or d.get('audio_path') or d.get('audio') or d.get('path') or ''",
-        "lines = d.get('lines') or []",
-        "cs = d.get('start') if isinstance(d.get('start'), (int, float)) else d.get('clipStart')",
-        "ce = d.get('end') if isinstance(d.get('end'), (int, float)) else d.get('clipEnd')",
-        "out = align_lines_pure_vocal_dsp(ap, lines, cs, ce)",
-        "json.dump({'ok': True, 'lines': out, 'engine': 'vocal_dsp_fast'}, open(sys.argv[2], 'w', encoding='utf-8'), ensure_ascii=False)"
-      ].join("; ");
-      const child = cp.spawn(pyExe, ['-c', pyCode, tmpIn, tmpOut], {
-        cwd: studioDir,
-        windowsHide: true,
-        stdio: 'ignore'
-      });
-      const timer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch {}
-        reject(new Error('Quá thời gian khớp âm thanh dự phòng.'));
-      }, 12000);
-      child.on('close', () => {
-        clearTimeout(timer);
-        try { fs.rmSync(tmpIn, { force: true }); } catch {}
-        if (fs.existsSync(tmpOut)) {
-          try {
-            const res = JSON.parse(fs.readFileSync(tmpOut, 'utf8'));
-            try { fs.rmSync(tmpOut, { force: true }); } catch {}
-            resolve(res);
-            return;
-          } catch {}
-        }
-        reject(new Error('Không đọc được tệp âm thanh để căn mốc giọng hát.'));
-      });
-    } catch (e) {
-      reject(e);
-    }
-  });
-}

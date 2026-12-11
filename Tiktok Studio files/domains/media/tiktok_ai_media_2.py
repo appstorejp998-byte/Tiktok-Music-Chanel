@@ -79,10 +79,11 @@ def preview_audio(request, filename="preview.wav"):
                             raise ValueError("Thời lượng bản thu ngắn hơn đoạn đã chọn.")
                         recording.replace(cached)
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    if not expected:
-                        raise ValueError("Không tải được bản thu đã chọn. Thiếu thời lượng để kiểm tra bản thay thế.") from None
+                    pass
             if not cached.is_file() and not (
                     not key and resolve_spotify_request_recording(request, folder, cached)):
+                if key and request.get("requireSelectedRecording"):
+                    raise ValueError("Không tải được đúng bản thu đã căn phụ đề. Hãy mở lại bài và căn với bản thu mới.")
                 recording, match = find_recording(request["title"], request["artist"], end, folder,
                                                    expected, skip=(key,) if key else ())
                 recording.replace(cached)
@@ -93,6 +94,12 @@ def preview_audio(request, filename="preview.wav"):
                    "-format_whitelist", "aac,flac,matroska,mov,mp3,ogg,wav"]
     actual_dur = probe_audio({"audio": audio})["duration"]
     req_start, req_end = float(request["start"]), float(request["end"])
+    if request.get("recordingOnly"):
+        if req_end > actual_dur + 0.2:
+            raise ValueError("Bản thu ngắn hơn đoạn đã chọn. Hãy chọn bản thu khác.")
+        return {"path": str(audio), "duration": actual_dur,
+                "youtubeId": request.get("youtubeId") or "",
+                "recordingUrl": request.get("recordingUrl") or ""}
     if req_start >= actual_dur - 0.5:
         raise ValueError("Mốc bắt đầu vượt quá thời lượng bản thu.")
     if req_end > actual_dur + 5.0:
@@ -228,18 +235,26 @@ def export_segment(request):
         request.get("allowEmptyCaptions") is True or video_id or request.get("recordingUrl")
     )
     cues = segment_cues(request, allow_empty=allow_empty)
-    clip = Path(preview_audio(request)["path"]) if export_mode != "silent_only" else None
+    clip = Path(preview_audio({**request, "requireSelectedRecording": bool(cues)})["path"]) if export_mode != "silent_only" else None
     with TemporaryDirectory() as temp:
         folder = Path(temp)
         original_vietnamese = request.get("originalVietnamese", False)
+        translation_review_warning = ""
         if original_vietnamese:
             for cue in cues:
                 cue["translation"] = cue["original"]
         else:
             context = lyric_translation_context(request, cues)
-            translate_cues(context, cues, request.get("translations", {}), folder,
-                           request.get("geminiKey", ""))
+            translated = translate_cues(context, cues, request.get("translations", {}), folder,
+                                        request.get("geminiKey", ""))
+            unresolved = sum(bool(item.get("untranslated")) for item in translated)
+            used_fallback = any(item.get("fallback") for item in translated)
+            if unresolved:
+                translation_review_warning = f"{unresolved} câu chưa dịch được và cần bạn rà lại."
+            elif used_fallback:
+                translation_review_warning = "Đã dùng dịch vụ dự phòng. Bạn nên rà lại sắc thái lời bài hát."
         data = {"title": request["title"], "artist": request["artist"], "source": request["source"],
+                "reportExportProgress": True,
                 "start": start, "end": end, "duration": duration, "error": "", "cues": cues,
                 "allowEmptyCaptions": allow_empty,
                 "originalVietnamese": original_vietnamese,
@@ -258,5 +273,6 @@ def export_segment(request):
         video, notes, with_audio, audio_error = create_video(
             data, folder, prepared_audio=clip,
             recording_id=request.get("youtubeId") if (clip and not request["audio"]) else None)
-    return {"path": str(with_audio or video), "audio_error": audio_error,
-            "reviewedTranslations": [], "reviewWarning": ""}
+    return {"path": str(with_audio or video), "audioPath": str(with_audio) if with_audio else None,
+            "silentPath": str(video) if video.is_file() else None, "notesPath": str(notes), "audio_error": audio_error,
+            "reviewedTranslations": [], "reviewWarning": translation_review_warning}

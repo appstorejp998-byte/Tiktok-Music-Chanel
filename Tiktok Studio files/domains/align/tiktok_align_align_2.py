@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+from bisect import bisect_right
 from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import site
+from statistics import median
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, gettempdir
@@ -19,6 +21,69 @@ import unicodedata
 from urllib.request import Request, urlopen
 import wave
 import numpy as np
+
+
+def _retime_selected_lines(source_lines, anchors, start, end):
+    ordered = sorted(source_lines, key=lambda item: float(item["time"]))
+    original = [float(item["time"]) for item in ordered]
+    adjusted = original.copy()
+    direct = {(anchor.original, anchor.lyric): anchor for anchor in anchors}
+    anchor_times = [anchor.original for anchor in anchors]
+    pinned_times = [time for time, item in zip(original, ordered) if item.get("timingPinned")]
+    groups = {}
+    owner_by_row = {}
+    owner = None
+    delta = 0.0
+
+    for index, (time, item) in enumerate(zip(original, ordered)):
+        lyric = norm_token(item.get("text", ""))
+        if lyric:
+            owner, delta = None, 0.0
+        if item.get("timingPinned") or not start <= time < end:
+            continue
+        if lyric:
+            owner = index
+            anchor = direct.get((time, lyric))
+            if anchor:
+                delta = anchor.offset
+            else:
+                right_index = bisect_right(anchor_times, time)
+                if 0 < right_index < len(anchors):
+                    left, right = anchors[right_index - 1:right_index + 1]
+                    distance = right.original - left.original
+                    if 0 < distance <= 25 and not any(left.original < t < right.original for t in pinned_times):
+                        fraction = (time - left.original) / distance
+                        delta = left.offset + fraction * (right.offset - left.offset)
+        if owner is not None:
+            # An empty row ends the preceding lyric. Move it with that lyric.
+            adjusted[index] = max(0.0, round(time + delta, 3))
+            if adjusted[index] != time:
+                groups.setdefault(owner, []).append(index)
+                owner_by_row[index] = owner
+
+    # Reject only proposed groups which would cross a neighboring cue or a manual pin.
+    while groups:
+        conflicts = set()
+        for index, (left, right) in enumerate(zip(adjusted, adjusted[1:])):
+            if left > right or (left == right and original[index] < original[index + 1]):
+                conflicts.update(owner_by_row[i] for i in (index, index + 1) if i in owner_by_row)
+        if not conflicts:
+            break
+        for owner in conflicts:
+            for index in groups.pop(owner):
+                adjusted[index] = original[index]
+                del owner_by_row[index]
+
+    changes = [adjusted[index] - time for index, (time, item) in enumerate(zip(original, ordered))
+               if item.get("text", "").strip() and adjusted[index] != time]
+    return [{**item, "time": adjusted[index]} for index, item in enumerate(ordered)], changes
+
+
+def _enough_alignment_evidence(anchors):
+    offsets = [anchor.offset for anchor in anchors]
+    required = 3 if offsets and (max(abs(offset) for offset in offsets) > 2.6 or max(offsets) - min(offsets) > 0.7) else 2
+    return len(anchors) >= required and len({anchor.lyric for anchor in anchors}) >= 2
+
 
 def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
     audio_str = str(request.get("audio") or "").strip()
@@ -51,6 +116,8 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
     has_custom_lyrics = any(str(line.get("text") or "").strip() for line in custom_lines)
     force_transcribe = manual_request and not has_custom_lyrics
     ref_pool = [line for line in (custom_lines if has_custom_lyrics else all_lines) if str(line.get("text") or "").strip()]
+    selected_refs = [line for line in ref_pool
+                     if start <= float(line.get("time", 0)) < end and not line.get("timingPinned")]
     nearby_texts = [
         str(l["text"]).strip()
         for l in ref_pool
@@ -67,12 +134,11 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
         ffmpeg_bin, source_media, win_start, win_end, hint, high_accuracy_text=need_high_acc
     )
 
-    anchors = _match_anchors(ref_pool, segments, words, win_start, win_end, max_delta=6.0) if ref_pool and words else []
-    global_offset, match_count = _cluster_median_offset(anchors)
-    strong_match = match_count >= 2 or (match_count == 1 and anchors and anchors[0][1] >= 1.1)
+    anchors = _match_anchors(selected_refs, segments, words, win_start, win_end, max_delta=6.0) if selected_refs and words else []
+    strong_match = _enough_alignment_evidence(anchors)
 
     # STAGE 2 (MV Intro Fallback): Only if all_lines exist and tight window didn't match (e.g. +16s MV intro)
-    if not strong_match and ref_pool and not force_transcribe:
+    if not strong_match and selected_refs and not force_transcribe:
         wide_pad = 18.0
         w_s = max(0.0, start - wide_pad)
         w_e = min(duration if duration > end else (end + wide_pad), end + wide_pad)
@@ -83,78 +149,27 @@ def align_lyrics_to_audio(request: dict, ffmpeg_bin: Path | str) -> dict:
         segments, words, lang, device_label = transcribe_vocal_window(
             ffmpeg_bin, source_media, w_s, w_e, hint, high_accuracy_text=False
         )
-        anchors = _match_anchors(ref_pool, segments, words, w_s, w_e, max_delta=32.0) if words else []
-        global_offset, match_count = _cluster_median_offset(anchors)
-        strong_match = match_count >= 2 or (match_count == 1 and anchors and anchors[0][1] >= 1.15)
+        anchors = _match_anchors(selected_refs, segments, words, w_s, w_e, max_delta=32.0) if words else []
+        strong_match = _enough_alignment_evidence(anchors)
 
     if not words:
         return {"aligned": False, "reason": "Đoạn nhạc này chưa phát hiện tiếng hát rõ để căn mốc.", "device": device_label}
 
     if strong_match and ref_pool and not force_transcribe:
-        if abs(global_offset) <= 2.6 and any(str(l.get("text") or "").strip() for l in custom_lines):
-            updated = []
-            prev_t = -1.0
-            for item in custom_lines:
-                txt = str(item.get("text") or "").strip()
-                raw_t = float(item.get("time", 0))
-                shifted_t = max(0.0, round(raw_t + global_offset, 3))
-                if txt and start - 1.5 <= shifted_t <= end + 1.5:
-                    snapped = _find_line_onset_in_words(txt, shifted_t, words, search_radius=1.5)
-                    if snapped is not None:
-                        shifted_t = snapped
-                if prev_t >= 0 and shifted_t < prev_t + 0.08:
-                    shifted_t = round(prev_t + (0.22 if txt else 0.05), 3)
-                prev_t = shifted_t
-                updated.append({**item, "time": shifted_t})
-            return {
-                "aligned": True,
-                "reselected": False,
-                "offset": global_offset,
-                "matchedCount": match_count,
-                "device": device_label,
-                "lines": updated,
-            }
-
         source_lines = custom_lines if has_custom_lyrics else all_lines
-        existing_trans = {
-            norm_token(str(item.get("text") or "")): (item.get("translation") or "", bool(item.get("manualTranslation")))
-            for item in custom_lines
-            if str(item.get("text") or "").strip() and str(item.get("translation") or "").strip()
+        updated, changes = _retime_selected_lines(source_lines, anchors, start, end)
+        if not changes and any(abs(anchor.offset) >= 0.04 for anchor in anchors):
+            return {"aligned": False, "reason": "Mốc đề xuất xung đột với các câu liền kề.", "device": device_label}
+        return {
+            "aligned": True,
+            "reselected": not has_custom_lyrics,
+            "alignmentMode": "per-line" if changes and max(changes) - min(changes) > 0.12 else "offset",
+            "offset": round(median(changes), 3) if changes else 0.0,
+            "matchedCount": len(anchors),
+            "adjustedCount": len(changes),
+            "device": device_label,
+            "lines": updated,
         }
-        shifted_all = []
-        prev_t = -1.0
-        for item in source_lines:
-            txt = str(item.get("text") or "").strip()
-            shifted_t = max(0.0, round(float(item.get("time", 0)) + global_offset, 3))
-            if txt and start - 1.5 <= shifted_t <= end + 1.5:
-                snapped = _find_line_onset_in_words(txt, shifted_t, words, search_radius=1.5)
-                if snapped is not None:
-                    shifted_t = snapped
-            if prev_t >= 0 and shifted_t < prev_t + 0.08:
-                shifted_t = round(prev_t + (0.22 if txt else 0.05), 3)
-            prev_t = shifted_t
-            tr, manual_tr = existing_trans.get(norm_token(txt), ("", False))
-            shifted_all.append({
-                **item,
-                "time": shifted_t,
-                "text": txt,
-                "translation": item.get("translation") or tr,
-                "manualTranslation": bool(item.get("manualTranslation") or manual_tr),
-            })
-
-        in_clip = [
-            row for idx, row in enumerate(shifted_all)
-            if row["time"] < end and (shifted_all[idx + 1]["time"] if idx + 1 < len(shifted_all) else float("inf")) > start
-        ]
-        if any(r["text"] for r in in_clip):
-            return {
-                "aligned": True,
-                "reselected": True,
-                "offset": global_offset,
-                "matchedCount": match_count,
-                "device": device_label,
-                "lines": shifted_all,
-            }
 
     if force_transcribe or not any(str(l.get("text") or "").strip() for l in custom_lines):
         clip_words = [w for w in words if start - 0.15 <= w["start"] < end]
@@ -259,6 +274,19 @@ def call_gpu_daemon_or_local(action: str, payload: dict, ffmpeg_bin: Path | str 
     except Exception:
         pass
 
+    if action == "whisper_rows":
+        worker = Path(__file__).resolve().parents[2] / "tiktok_align.py"
+        if not worker.is_file():
+            worker = Path(__file__).resolve()
+        result = subprocess.run(
+            [sys.executable, str(worker), "--whisper-rows-worker", "--ffmpeg", resolved_ff],
+            input=json.dumps(payload), capture_output=True, encoding="utf-8", timeout=80,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode != 0:
+            raise RuntimeError("Bộ nhận dạng lời dự phòng gặp lỗi khi đọc bản thu hoặc nạp mô hình.")
+        return json.loads(result.stdout)
+
     try:
         creationflags = 0x08000000 if os.name == "nt" else 0
         subprocess.Popen(
@@ -271,9 +299,6 @@ def call_gpu_daemon_or_local(action: str, payload: dict, ffmpeg_bin: Path | str 
 
     if action == "align":
         return align_lyrics_to_audio(payload, resolved_ff)
-    elif action == "whisper_rows":
-        rows, lang = whisper_caption_rows(payload, resolved_ff, plain_lyrics=str(payload.get("plainLyrics") or ""))
-        return {"rows": rows, "language": lang}
     raise ValueError(f"Unknown action: {action}")
 
 

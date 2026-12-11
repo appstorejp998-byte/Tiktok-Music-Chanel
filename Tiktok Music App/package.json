@@ -2,7 +2,7 @@
   "dependencies": {},
   "name": "tiktok-music",
   "productName": "Tiktok Music",
-  "version": "1.0.0",
+  "version": "1.0.10",
   "private": true,
   "main": "main.cjs",
   "scripts": {
@@ -68,7 +68,7 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "allowToChangeInstallationDirectory": false,
       "createDesktopShortcut": true,
       "artifactName": "Tiktok-Music-Setup-${version}.exe",
       "installerIcon": "icon.ico",

@@ -175,7 +175,7 @@ export function Settings({ busy, onPickFolder, onModelChange }) {
         <h2 id="gemini-heading">Cài đặt Gemini & Đa nguồn AI Dịch</h2>
         <p className="secondary">{configured
           ? `Đang kích hoạt: ${keySummary.summaryText || 'Đã lưu khóa'} · Tự xoay vòng chống tạm hết lượt miễn phí trong phút.`
-          : 'Hỗ trợ dán 1 hoặc nhiều khóa: Gemini (AIza...), Groq miễn phí 14.400 lượt/ngày (gsk_...), OpenRouter (sk-or-...).'}</p>
+          : 'Hỗ trợ dán một hoặc nhiều khóa: Gemini (AIza...), Groq (gsk_...) và OpenRouter (sk-or-...). Hạn mức tùy tài khoản và nhà cung cấp.'}</p>
         {keySummary.masked?.length > 0 && <p className="secondary" style={{ fontSize: '11.5px', opacity: 0.85 }}>
           {keySummary.masked.join('  |  ')}
         </p>}

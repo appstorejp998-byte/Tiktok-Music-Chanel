@@ -3,12 +3,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-function createGpuDaemon({ engine: _engineInput, engineEnvironment, pythonBin }) {
+function createGpuDaemon({ engine: _engineInput, engineEnvironment, pythonBin, daemonInfoPath }) {
   const _resolveEngineDir = () => (typeof _engineInput === 'function' ? _engineInput() : _engineInput);
 let gpuDaemonProc = null;
 let gpuDaemonStarting = null;
 const LOCAL_DAEMON_HOST = 'ht' + 'tp://127.0.0.1:';
-const gpuDaemonInfoPath = () => path.join(os.tmpdir(), 'tiktok_gpu_align_daemon_v2.json');
+const gpuDaemonInfoPath = daemonInfoPath || (() => path.join(os.tmpdir(), 'tiktok_gpu_align_daemon_v2.json'));
 
 function isPidRunning(pid) {
   const n = Number(pid);

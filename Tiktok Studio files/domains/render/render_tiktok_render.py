@@ -218,13 +218,20 @@ def render(args):
     base_arr = np.ascontiguousarray(np.asarray(base, dtype=np.uint8))
     base_view = memoryview(base_arr)
     total_frames = max(1, round(args.duration * _eff_fps))
+    last_reported = -1
 
     def iter_frame_bytes():
+        nonlocal last_reported
         cue_idx, num_cues = 0, len(caption_layers)
         work_arr = np.empty((SIZE[1], SIZE[0], 3), dtype=np.uint8) if progress else None
         work_view = memoryview(work_arr) if progress else None
         active_cue_idx, last_span = -1, -1
         for frame_index in range(total_frames):
+            if getattr(args, "report_export_progress", False):
+                processed = frame_index * 90 // total_frames
+                if processed != last_reported:
+                    last_reported = processed
+                    print(f'EXPORT_PROGRESS {{"percent": {processed}, "stage": "render"}}', flush=True)
             time = frame_index / _eff_fps
             while cue_idx < num_cues and caption_layers[cue_idx][1] <= time:
                 cue_idx += 1
